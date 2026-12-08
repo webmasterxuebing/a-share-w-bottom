@@ -11,7 +11,8 @@ import streamlit as st
 
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
 st.title("📈 A股低位底部形态选股雷达 V2.0")
-st.caption("W底 / 多重底 / 头肩底 · 量价确认 · 无穷成本均线近似参考 · 大盘环境过滤")
+st.caption("新浪实时行情 · 腾讯前复权日K · 周K趋势确认（日K合成）· W底 / 多重底 / 头肩底")
+st.info("数据源：实时价格使用新浪行情；个股历史日K统一使用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
 st.info("无穷成本线采用近似算法：上市以来累计成交额 ÷ 累计成交量（腾讯历史成交量按手换算为股）。仅在历史源同时提供可靠成交额与成交量时计算；该值不是所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
 with st.sidebar:
@@ -29,40 +30,64 @@ with st.sidebar:
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
-    df = ak.stock_info_a_code_name()
-    cc = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
-    nc = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
-    if cc is None or nc is None:
-        raise RuntimeError(f"股票列表字段无法识别：{list(df.columns)}")
-    out = df[[cc, nc]].copy()
-    out.columns = ["代码", "名称"]
-    out["代码"] = out["代码"].astype(str).str.zfill(6)
-    out["名称"] = out["名称"].astype(str)
-    out = out[out["代码"].str.fullmatch(r"\d{6}") & ~out["名称"].str.contains(r"ST|退", case=False, na=False)]
-    return out.drop_duplicates("代码").reset_index(drop=True)
+    errors = []
+    # 主列表接口失败时，回退新浪 A 股现货列表
+    for source in ("code_name", "sina_spot"):
+        for attempt in range(3):
+            try:
+                df = ak.stock_info_a_code_name() if source == "code_name" else ak.stock_zh_a_spot()
+                cc = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
+                nc = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
+                if cc is None or nc is None:
+                    raise RuntimeError(f"股票列表字段无法识别：{list(df.columns)}")
+                out = df[[cc, nc]].copy()
+                out.columns = ["代码", "名称"]
+                out["代码"] = out["代码"].astype(str).str.replace(r"\.0$", "", regex=True).str.zfill(6)
+                out["名称"] = out["名称"].astype(str)
+                out = out[out["代码"].str.fullmatch(r"\d{6}") & ~out["名称"].str.contains(r"ST|退", case=False, na=False)]
+                if not out.empty:
+                    return out.drop_duplicates("代码").reset_index(drop=True)
+            except Exception as exc:
+                errors.append(f"{source}第{attempt+1}次：{type(exc).__name__}: {exc}")
+                time.sleep(0.8 * (attempt + 1))
+    raise RuntimeError("股票列表接口连续失败；" + "；".join(errors[-4:]))
 
 @st.cache_data(ttl=60, show_spinner=False)
-def get_tencent_quotes(codes):
-    quotes, session = {}, requests.Session()
+def get_sina_quotes(codes):
+    """新浪实时行情，分批请求并重试；避免单批断连导致全局失败。"""
+    quotes = {}
+    session = requests.Session()
     for j in range(0, len(codes), 80):
         batch = codes[j:j+80]
-        symbols = [("sh" if c.startswith(("5","6","9")) else "sz")+c for c in batch]
-        try:
-            r = session.get("https://qt.gtimg.cn/q="+",".join(symbols), timeout=(5,12),
-                            headers={"Referer":"https://gu.qq.com/"})
-            r.raise_for_status()
-            r.encoding = "gbk"
-            for line in r.text.splitlines():
-                m = re.search(r'v_(sh|sz)(\d{6})="([^"]*)"', line)
-                if not m: continue
-                p = m.group(3).split("~")
-                if len(p) < 5: continue
-                price, prev = pd.to_numeric(p[3], errors="coerce"), pd.to_numeric(p[4], errors="coerce")
-                if pd.notna(price) and price > 0:
-                    quotes[m.group(2)] = {"name":p[1], "price":float(price),
-                        "change_pct":((float(price)/float(prev))-1)*100 if pd.notna(prev) and prev>0 else None}
-        except Exception:
-            continue
+        symbols = [("sh" if c.startswith(("5", "6", "9")) else "sz") + c for c in batch]
+        url = "https://hq.sinajs.cn/list=" + ",".join(symbols)
+        for attempt in range(3):
+            try:
+                response = session.get(
+                    url, timeout=(6, 18),
+                    headers={"Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"}
+                )
+                response.raise_for_status()
+                response.encoding = "gbk"
+                for line in response.text.splitlines():
+                    match = re.search(r'hq_str_(sh|sz)(\d{6})="([^"]*)"', line)
+                    if not match:
+                        continue
+                    fields = match.group(3).split(",")
+                    if len(fields) < 4:
+                        continue
+                    price = pd.to_numeric(fields[3], errors="coerce")
+                    previous = pd.to_numeric(fields[2], errors="coerce")
+                    if pd.notna(price) and price > 0:
+                        quotes[match.group(2)] = {
+                            "name": fields[0], "price": float(price),
+                            "change_pct": (float(price) / float(previous) - 1) * 100
+                            if pd.notna(previous) and previous > 0 else None
+                        }
+                break
+            except Exception:
+                if attempt < 2:
+                    time.sleep(0.6 * (attempt + 1))
     return quotes
 
 def normalize_hist(raw):
@@ -78,20 +103,35 @@ def normalize_hist(raw):
     h = h.dropna(subset=need).sort_values("date").drop_duplicates("date").reset_index(drop=True)
     return h
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def fetch_history(code, start, end):
-    symbol = ("sh" if code.startswith(("5","6","9")) else "sz")+code
-    for source in ("tx","sina"):
+    # 个股历史K线固定使用腾讯前复权；不混用不同数据源的复权口径
+    symbol = ("sh" if code.startswith(("5", "6", "9")) else "sz") + code
+    for attempt in range(3):
         try:
-            if source == "tx":
-                raw = ak.stock_zh_a_hist_tx(symbol=symbol, start_date=start, end_date=end, adjust="")
-            else:
-                raw = ak.stock_zh_a_daily(symbol=symbol, start_date=start, end_date=end, adjust="")
+            raw = ak.stock_zh_a_hist_tx(
+                symbol=symbol, start_date=start, end_date=end, adjust="qfq"
+            )
             if raw is not None and not raw.empty:
-                h = normalize_hist(raw)
-                if len(h) >= 30: return h
+                hist = normalize_hist(raw)
+                if len(hist) >= 30:
+                    return hist
         except Exception:
-            time.sleep(0.15)
+            pass
+        if attempt < 2:
+            time.sleep(0.5 * (attempt + 1))
+    # 单只股票失败返回空表，由扫描器跳过，不中断整个扫描
     return pd.DataFrame()
+
+def make_weekly_history(daily):
+    """由腾讯前复权日K聚合周K，确保日K/周K采用相同复权口径。"""
+    if daily is None or daily.empty:
+        return pd.DataFrame()
+    d = daily.set_index("date").sort_index()
+    agg = {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+    if "amount" in d.columns:
+        agg["amount"] = "sum"
+    return d.resample("W-FRI").agg(agg).dropna(subset=["open", "high", "low", "close"]).reset_index()
 
 def get_local_lows(series):
     lows=[]
@@ -181,6 +221,11 @@ def analyze_one(code,name,cfg,quote=None):
         patterns=detect_patterns(h,cfg)
         if not patterns: return None
         p=patterns[-1]
+        weekly = make_weekly_history(hist)
+        weekly_ma10 = float(weekly["close"].tail(10).mean()) if len(weekly) >= 10 else None
+        weekly_bull = bool(weekly_ma10 is not None and float(weekly.iloc[-1]["close"]) >= weekly_ma10)
+        weekly_return4 = ((float(weekly.iloc[-1]["close"]) / float(weekly.iloc[-5]["close"]) - 1) * 100
+                          if len(weekly) >= 5 and float(weekly.iloc[-5]["close"]) > 0 else None)
         last=h.iloc[-1]
         close=float(last["close"])
         avg20=float(h["volume"].tail(20).mean())
@@ -215,6 +260,7 @@ def analyze_one(code,name,cfg,quote=None):
         score+=15 if flow_ratio>=1.15 else (8 if flow_ratio>=1 else 0)
         score+=15 if (cfg["market"]["above_cost"] is True or (cfg["market"]["return20"] or 0)>0) else 5
         score+=10 if (relative_strength is not None and relative_strength>0) else 0
+        score+=5 if weekly_bull else 0
         if false_break: score-=25
         grade="S" if score>=85 and state=="突破后缩量回踩确认" else "A" if score>=75 else "B" if score>=55 else "C"
         if false_break: grade="排除"
@@ -225,6 +271,8 @@ def analyze_one(code,name,cfg,quote=None):
             "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
             "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,
             "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
+            "周K趋势":"周收盘在10周均线上方" if weekly_bull else "周线偏弱/数据不足",
+            "周K近4周涨跌幅%":round(weekly_return4,2) if weekly_return4 is not None else None,
             "形态状态":state,"评分":score,"评级":grade,"_hist":h,
             "_points":p["points"],"_market":cfg["market"]}
     except Exception:
@@ -263,9 +311,10 @@ if run_scan:
         if market["above_cost"] is not True:
             st.warning("指数尚未确认站上近似成本线：按弱势/反弹环境处理，降低候选评级，不将反弹直接视为反转。")
         rows=list(stocks.itertuples(index=False,name=None))
-        quote_map=get_tencent_quotes([str(c) for c,n in rows])
+        quote_map=get_sina_quotes([str(c) for c,n in rows])
         results=[]
         progress=st.progress(0); status=st.empty()
+        st.caption(f"实时行情：新浪（成功取得 {len(quote_map)}/{len(rows)} 只）；历史日K：腾讯前复权 qfq；周K：腾讯前复权日K合成。")
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures=[pool.submit(analyze_one,str(c),str(n),cfg,quote_map.get(str(c))) for c,n in rows]
             for done,f in enumerate(as_completed(futures),1):
@@ -279,8 +328,11 @@ if run_scan:
         st.session_state["wbottom_results"]=results
         st.session_state["market_state"]={k:v for k,v in market.items() if k!="hist"}
         st.success(f"扫描完成：发现 {len(results)} 只候选股票。")
+        if len(quote_map) == 0:
+            st.warning("新浪实时行情暂时全部未取得；本次候选仍按腾讯前复权日K收盘价分析，请稍后重试实时行情。")
     except Exception as exc:
         st.error(f"扫描启动失败：{type(exc).__name__}: {exc}")
+        st.caption("股票列表接口已配置重试和新浪列表回退；个股腾讯日K失败会跳过该股。")
 
 results=st.session_state.get("wbottom_results",[])
 if results:
