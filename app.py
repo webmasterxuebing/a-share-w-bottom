@@ -12,6 +12,18 @@ import streamlit as st
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
 st.title("📈 A股低位底部形态选股雷达 V2.0")
 st.caption("新浪实时行情 · 腾讯前复权日K · 周K趋势确认（日K合成）· W底 / 多重底 / 头肩底")
+
+st.markdown("""
+<style>
+.stApp {background:#0d0f13;color:#e7eaf0}
+[data-testid="stMetric"] {background:#171b23;border:1px solid #292f3a;padding:10px 13px;border-radius:7px}
+[data-testid="stMetricLabel"] {color:#9aa4b2;font-size:12px}
+[data-testid="stMetricValue"] {font-size:22px}
+[data-testid="stDataFrame"] {border:1px solid #292f3a;border-radius:7px}
+section[data-testid="stSidebar"] {background:#11151c}
+h1,h2,h3 {color:#edf1f7}
+</style>
+""", unsafe_allow_html=True)
 st.info("数据源：实时价格使用新浪行情；个股历史日K统一使用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
 st.info("无穷成本线采用成交量加权均价估算：逐日计算（最高价+最低价+收盘价）÷3作为当日典型成交价，再按当日成交量累计加权。无需依赖历史成交额字段；使用腾讯前复权日K计算，属于市场平均成本近似指标，并非所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
@@ -321,7 +333,7 @@ def analyze_one(code,name,cfg,quote=None):
             "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
             "周K趋势":"周收盘在10周均线上方" if weekly_bull else "周线偏弱/数据不足",
             "周K近4周涨跌幅%":round(weekly_return4,2) if weekly_return4 is not None else None,
-            "形态状态":state,"评分":score,"评级":grade,"_hist":h,
+            "左底":round(float(h.loc[p["points"][0],"low"]),2),"头部":round(float(h.loc[p["points"][1],"low"]),2) if len(p["points"])>=3 else None,\n            "右底":round(float(h.loc[p["points"][-1],"low"]),2),"位置":state,\n            "形态状态":state,"评分":score,"评级":grade,"_spark":[round(float(x),3) for x in h["close"].tail(30).tolist()],"_hist":h,
             "_points":p["points"],"_market":cfg["market"]}
     except Exception:
         return None
@@ -383,21 +395,77 @@ if run_scan:
         st.caption("股票列表接口已配置重试和新浪列表回退；个股腾讯日K失败会跳过该股。")
 
 results=st.session_state.get("wbottom_results",[])
+market_view=st.session_state.get("market_state",{})
 if results:
-    st.subheader(f"筛选结果（{len(results)}只）")
-    display=pd.DataFrame([{k:v for k,v in r.items() if not k.startswith("_")} for r in results])
-    grade_order={"S":0,"A":1,"B":2,"C":3,"排除":4}
-    display["_rank"]=display["评级"].map(grade_order)
-    display=display.sort_values(["_rank","评分"],ascending=[True,False]).drop(columns="_rank")
-    st.dataframe(display,use_container_width=True,hide_index=True)
-    st.download_button("⬇️ 导出 CSV",display.to_csv(index=False,encoding="utf-8-sig"),
-        file_name=f"底部形态筛选_{datetime.now():%Y%m%d}.csv",mime="text/csv")
-    choices=[f'{r["代码"]} {r["名称"]}｜{r["形态类型"]}｜{r["评级"]}' for r in results]
-    selected=st.selectbox("查看个股K线及形态标注",choices)
-    item=results[choices.index(selected)]
+    ordered=sorted(results,key=lambda r:({"S":0,"A":1,"B":2,"C":3,"排除":4}.get(r.get("评级"),5),-r.get("评分",0)))
+    s_rows=[r for r in ordered if r.get("评级")=="S"]
+    a_rows=[r for r in ordered if r.get("评级")=="A"]
+    b_rows=[r for r in ordered if r.get("评级") in ("B","C")]
+    st.subheader("市场与扫描概览")
+    m1,m2,m3,m4,m5,m6=st.columns(6)
+    idx=market_view.get("last")
+    idx_cost=market_view.get("cost")
+    idx_ret=market_view.get("return20")
+    m1.metric("上证指数",f"{idx:.2f}" if idx is not None else "暂无")
+    m2.metric("指数近似成本线",f"{idx_cost:.2f}" if idx_cost is not None and pd.notna(idx_cost) else "暂无")
+    m3.metric("指数20日涨跌幅",f"{idx_ret:+.2f}%" if idx_ret is not None else "暂无")
+    m4.metric("市场状态",market_view.get("state","待扫描"))
+    m5.metric("候选股票",len(results))
+    m6.metric("今日扫描",len(results))
+    st.info("分级说明：S级优先观察，A级重点研究，B/C级等待形态或量价进一步确认。评级由形态、量价、成本线、周线及相对大盘强弱综合计算，不代表买入建议。")
+
+    def show_grade(title, subtitle, rows, color):
+        st.markdown(f"#### <span style='color:{color}'>{title}</span>　<span style='color:#9aa4b2;font-size:12px'>{len(rows)}只</span>",unsafe_allow_html=True)
+        st.caption(subtitle)
+        if not rows:
+            st.caption("暂无符合条件的股票")
+            return
+        fields=["代码","名称","当前价","涨跌幅%","形态类型","形态状态","左底","头部","右底","颈线","缩量比例%","突破量倍数","无穷成本线(近似)","个股20日涨跌幅%","相对大盘强弱","位置","_spark"]
+        data=[]
+        for r in rows:
+            data.append({k:r.get(k) for k in fields})
+        df=pd.DataFrame(data)
+        df=df.rename(columns={"当前价":"现价","形态类型":"形态","形态状态":"状态","缩量比例%":"缩量比","突破量倍数":"突破量比","无穷成本线(近似)":"成本线","个股20日涨跌幅%":"20日涨跌%","相对大盘强弱":"相对大盘","_spark":"K线标注"})
+        column_cfg={
+            "代码":st.column_config.TextColumn("代码",width="small"),
+            "名称":st.column_config.TextColumn("名称",width="small"),
+            "现价":st.column_config.NumberColumn("现价",format="%.2f"),
+            "涨跌幅%":st.column_config.NumberColumn("涨跌%",format="%.2f"),
+            "左底":st.column_config.NumberColumn("左底",format="%.2f"),
+            "头部":st.column_config.NumberColumn("头部",format="%.2f"),
+            "右底":st.column_config.NumberColumn("右底",format="%.2f"),
+            "颈线":st.column_config.NumberColumn("颈线",format="%.2f"),
+            "缩量比":st.column_config.NumberColumn("缩量比",format="%.1f"),
+            "突破量比":st.column_config.NumberColumn("突破量比",format="%.2f"),
+            "成本线":st.column_config.NumberColumn("成本线",format="%.2f"),
+            "20日涨跌%":st.column_config.NumberColumn("20日涨跌%",format="%.2f"),
+            "相对大盘":st.column_config.NumberColumn("相对大盘",format="%.2f"),
+            "K线标注":st.column_config.LineChartColumn("K线标注",y_min=None,y_max=None,width="medium")
+        }
+        st.dataframe(df,use_container_width=True,hide_index=True,column_config=column_cfg)
+    show_grade("🔴 S级｜优先观察","形态与量价条件较强，仍需结合盘面确认。",s_rows,"#ff6673")
+    show_grade("🟠 A级｜重点研究","底部结构较清晰，等待突破或回踩信号。",a_rows,"#e7a64b")
+    show_grade("🔵 B/C级｜等待确认","尚需改善量价、成本线或相对强弱。",b_rows,"#70a9ff")
+
+    st.subheader("个股详细K线")
+    choices=[f'{r["代码"]} {r["名称"]}｜{r["形态类型"]}｜{r["评级"]}' for r in ordered]
+    selected=st.selectbox("选择股票查看底部形态标注",choices)
+    item=ordered[choices.index(selected)]
     st.plotly_chart(draw_chart(item),use_container_width=True)
+    display=pd.DataFrame([{k:v for k,v in r.items() if not k.startswith("_")} for r in ordered])
+    st.download_button("⬇️ 导出全部候选 CSV",display.to_csv(index=False,encoding="utf-8-sig"),
+        file_name=f"底部形态筛选_{datetime.now():%Y%m%d}.csv",mime="text/csv")
 else:
-    st.caption("尚无扫描结果。点击左侧“开始扫描”后显示候选股票及K线标注。")
+    market_view=st.session_state.get("market_state",{})
+    st.subheader("市场概览")
+    m1,m2,m3,m4,m5,m6=st.columns(6)
+    m1.metric("上证指数",f'{market_view.get("last"):.2f}' if market_view.get("last") is not None else "暂无")
+    m2.metric("指数近似成本线",f'{market_view.get("cost"):.2f}' if market_view.get("cost") is not None and pd.notna(market_view.get("cost")) else "暂无")
+    m3.metric("指数20日涨跌幅",f'{market_view.get("return20"):+.2f}%' if market_view.get("return20") is not None else "暂无")
+    m4.metric("市场状态",market_view.get("state","尚未扫描"))
+    m5.metric("候选股票",0)
+    m6.metric("今日扫描",0)
+    st.caption("点击左侧“开始扫描”后，候选股票将按S/A/B/C评级分组展示。")
 
 st.divider()
 st.caption("风险说明：形态和量价评分是规则化筛选，不保证收益。成交量比值仅为资金行为代理，不等于主力净流入。无穷成本线按每日（最高价+最低价+收盘价）/3作为典型价，并以成交量累计加权估算；受历史行情完整性、复权处理及成交量质量影响，不等同于逐笔成交成本。请人工核验数据与形态。")
