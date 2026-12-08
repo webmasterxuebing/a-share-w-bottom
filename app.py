@@ -10,8 +10,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
-st.title("📈 A股低位底部形态选股雷达 V2.0")
-st.caption("新浪实时行情 · 腾讯前复权日K · 周K趋势确认（日K合成）· W底 / 多重底 / 头肩底")
+st.title("📈 A股低位底部形态选股雷达 V2.1")
+st.caption("V2.1 · 下降趋势末端标准W底 · 多重底 · 头肩底 · 量价/成本线/大盘环境综合筛选")
 
 st.markdown("""
 <style>
@@ -34,7 +34,7 @@ with st.sidebar:
     min_gap = st.slider("底部最少间隔（交易日）", 3, 25, 5)
     max_gap = st.slider("底部最多间隔（交易日）", 10, 60, 40)
     min_contraction = st.slider("右底缩量最低比例（%）", 0, 80, 10, 5)
-    strict_w = st.checkbox("启用「趋势下跌后标准W底」硬筛选", value=True)
+    strict_w = True
     min_prior_drop = st.slider("左底前60日最低跌幅（%）", 10, 40, 20, 1)
     min_w_gap = st.slider("标准W底左右底最少间隔", 20, 40, 20, 1)
     max_w_gap = st.slider("标准W底左右底最多间隔", 40, 60, 60, 1)
@@ -190,7 +190,6 @@ def normalize_index_hist(raw):
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_index_state(start, end):
-    # 指数接口字段与个股不同，独立归一化；优先腾讯，失败回退新浪
     h = pd.DataFrame()
     errors = []
     for src in ("tx", "sina"):
@@ -200,21 +199,27 @@ def get_index_state(start, end):
             if raw is not None and not raw.empty:
                 candidate = normalize_index_hist(raw)
                 candidate = candidate[candidate["date"] >= pd.to_datetime(start)]
-                if len(candidate) > len(h):
-                    h = candidate
-                if len(h) > 30:
-                    break
+                if len(candidate) > len(h): h = candidate
+                if len(h) > 30: break
         except Exception as exc:
             errors.append(f"{src}: {type(exc).__name__}: {exc}")
     if h.empty:
-        return {"state": "指数数据不可用", "above_cost": None, "return20": None,
-                "cost": float("nan"), "hist": h, "error": "；".join(errors)}
+        return {"state":"指数数据不可用","above_cost":None,"return20":None,
+                "cost":float("nan"),"hist":h,"error":"；".join(errors)}
     cost = calc_cost_line(h)
     last = float(h.iloc[-1]["close"])
-    ret = (last / float(h.iloc[-21]["close"]) - 1) * 100 if len(h) > 21 else None
-    state = "站上近似成本线" if pd.notna(cost) and last > cost else "成本线下方/数据不足"
-    return {"state": state, "above_cost": bool(last > cost) if pd.notna(cost) else None,
-            "cost": cost, "last": last, "return20": ret, "hist": h, "error": "；".join(errors)}
+    ret = (last / float(h.iloc[-21]["close"]) - 1) * 100 if len(h)>21 else None
+    above = bool(pd.notna(cost) and last > cost)
+    rising3 = bool(len(h)>=4 and all(float(h.iloc[-i]["close"])>float(h.iloc[-i-1]["close"]) for i in (1,2,3)))
+    vol = h["volume"].astype(float)
+    vol_expand = bool(len(vol)>=21 and vol.tail(3).mean()>vol.tail(20).mean())
+    if above and rising3 and vol_expand: state="反转"
+    elif pd.notna(cost) and abs(last/cost-1)<=0.03: state="震荡"
+    elif not above and ret is not None and ret<10: state="反弹"
+    elif above: state="趋势偏强"
+    else: state="弱势环境"
+    return {"state":state,"above_cost":above,"cost":cost,"last":last,"return20":ret,
+            "rising3":rising3,"volume_expand":vol_expand,"hist":h,"error":"；".join(errors)}
 
 def calc_cost_line(hist):
     """以每日典型价=(最高+最低+收盘)/3，按成交量累计加权估算上市以来平均成本。
@@ -236,186 +241,242 @@ def calc_cost_line(hist):
         return float("nan")
     return float((typical_price * h["volume"]).sum() / total_volume)
 
-def detect_patterns(h, cfg):
-    lows=get_local_lows(h["low"])
-    found=[]
-    # W底 / 多重底：选取相邻的2-4个显著低点
-    for n in (2,3,4):
-        for s in range(max(0,len(lows)-12),len(lows)-n+1):
-            pts=lows[s:s+n]
-            if pts[-1]-pts[0] > cfg["lookback"]-5: continue
-            prices=[float(h.loc[i,"low"]) for i in pts]
-            if max(prices)/min(prices)-1 > cfg["tol"]/100: continue
-            if any(pts[k+1]-pts[k] < cfg["min_gap"] or pts[k+1]-pts[k] > cfg["max_gap"] for k in range(n-1)): continue
-            # 右侧底部不得明显低于前底；优先右底略高
-            if prices[-1] < min(prices[:-1])*0.985: continue
-            neck_slice=h.iloc[pts[0]+1:pts[-1]]
+def _prior_decline(h, left):
+    prior = h.iloc[max(0,left-60):left+1]
+    if prior.empty: return None
+    low = float(h.loc[left,"low"])
+    return (float(prior["high"].max())/low-1)*100 if low>0 else None
+
+
+def _ma_bearish_at(h, idx):
+    if idx<24: return False
+    close=h["close"].astype(float)
+    ma5,ma10,ma20=close.rolling(5).mean(),close.rolling(10).mean(),close.rolling(20).mean()
+    return bool(ma5.iloc[idx]<ma10.iloc[idx]<ma20.iloc[idx]
+        and ma5.iloc[idx]<ma5.iloc[idx-5] and ma10.iloc[idx]<ma10.iloc[idx-5]
+        and ma20.iloc[idx]<ma20.iloc[idx-5])
+
+
+def _breakout_info(h, neck, start_idx, cfg):
+    bi=None; confirmed=False
+    for i in range(max(start_idx+1,1),len(h)):
+        avg20=float(h.iloc[max(0,i-20):i]["volume"].mean())
+        if avg20>0 and float(h.iloc[i]["close"])>neck and float(h.iloc[i]["volume"])>=avg20*cfg["breakout_multiple"]:
+            bi=i
+            later=h.iloc[i+1:min(i+4,len(h))]
+            held=len(later)>=3 and bool((later["close"]>=neck).all())
+            retest=bool(not later.empty and ((later["low"]>=neck*.97)&(later["low"]<=neck*1.03)
+                &(later["close"]>=neck*.97)&(later["volume"]<avg20)).any())
+            confirmed=held or retest
+            break
+    return bi,confirmed
+
+
+def detect_patterns(h,cfg):
+    lows=get_local_lows(h["low"]); found=[]
+    if len(h)<35 or not lows: return found
+
+    # A类：先经历趋势下跌，再构筑标准W底；未突破也保留为B级观察候选
+    for li,left in enumerate(lows[:-1]):
+        for right in lows[li+1:]:
+            gap=right-left
+            if gap<cfg["min_w_gap"]: continue
+            if gap>cfg["max_w_gap"]: break
+            lp,rp=float(h.loc[left,"low"]),float(h.loc[right,"low"])
+            if lp<=0 or rp<=0 or abs(rp/lp-1)>.05: continue
+            drop=_prior_decline(h,left)
+            if drop is None or drop<cfg["min_prior_drop"] or not _ma_bearish_at(h,left): continue
+            if left+3>=len(h) or float(h.iloc[left+1:left+4]["low"].min())<lp: continue
+            neck_slice=h.iloc[left+1:right]
             if neck_slice.empty: continue
-            neck_idx=int(neck_slice["high"].idxmax())
-            neck=float(h.loc[neck_idx,"high"])
-            if neck <= max(prices)*1.025: continue
-            vols=[float(h.loc[i,"volume"]) for i in pts]
-            contraction=(1-vols[-1]/max(vols[0],1))*100
-            breakout_idx=None
-            confirmed=False
-            prior_drop=None
-            rebound_pct=None
-            right_pullback_vol_ratio=None
-            if n==2 and cfg.get("strict_w", True):
-                left, right = pts
-                prior = h.iloc[max(0, left-60):left+1]
-                prior_peak = float(prior["high"].max()) if not prior.empty else 0
-                prior_drop = (prior_peak / prices[0] - 1) * 100 if prices[0] > 0 else 0
-                if prior_drop < cfg.get("min_prior_drop", 20): continue
-                closes = h["close"].astype(float)
-                ma5, ma10, ma20 = closes.rolling(5).mean(), closes.rolling(10).mean(), closes.rolling(20).mean()
-                if left < 24 or not (ma5.iloc[left] < ma10.iloc[left] < ma20.iloc[left]): continue
-                if not (ma5.iloc[left] < ma5.iloc[left-5] and ma10.iloc[left] < ma10.iloc[left-5]
-                        and ma20.iloc[left] < ma20.iloc[left-5]): continue
-                if left + 3 >= len(h) or float(h.iloc[left+1:left+4]["low"].min()) < prices[0]: continue
-                gap = right - left
-                if gap < cfg.get("min_w_gap", 20) or gap > cfg.get("max_w_gap", 60): continue
-                rebound_pct = (neck / prices[0] - 1) * 100
-                if rebound_pct < cfg.get("min_neck_rise", 10): continue
-                if prices[1] < prices[0] * 0.95 or prices[1] > prices[0] * 1.05: continue
-                if prices[1] < prices[0]:
-                    recover = h.iloc[right:min(right+4, len(h))]
-                    if recover.empty or not (recover["close"] >= prices[0]).any(): continue
-                if vols[1] > vols[0] * cfg.get("right_vol_limit", 70) / 100: continue
-                pullback_vol = h.iloc[neck_idx:right+1]["volume"]
-                avg20_at_right = h.iloc[max(0, right-19):right+1]["volume"].mean()
-                right_pullback_vol_ratio = float(pullback_vol.mean() / avg20_at_right) if avg20_at_right > 0 and not pullback_vol.empty else 99
-                if right_pullback_vol_ratio >= 1: continue
-                segment = h.iloc[left:right+1]
-                dclose = segment["close"].diff()
-                up_vol = segment.loc[dclose > 0, "volume"].mean()
-                down_vol = segment.loc[dclose < 0, "volume"].mean()
-                if pd.isna(up_vol) or pd.isna(down_vol) or up_vol <= down_vol: continue
-                for bi in range(right+1, len(h)):
-                    prev20 = h.iloc[max(0, bi-20):bi]["volume"].mean()
-                    if float(h.iloc[bi]["close"]) > neck and prev20 > 0 and float(h.iloc[bi]["volume"]) >= prev20 * cfg["breakout_multiple"]:
-                        breakout_idx = bi
-                        later = h.iloc[bi+1:min(bi+4, len(h))]
-                        held_three = len(later) >= 3 and bool((later["close"] >= neck).all())
-                        retest = False
-                        if not later.empty:
-                            retest = bool(((later["low"] >= neck * 0.97) & (later["low"] <= neck * 1.03)
-                                           & (later["close"] >= neck * 0.97)
-                                           & (later["volume"] < avg20_at_right)).any())
-                        confirmed = held_three or retest
-                        break
-                if breakout_idx is None: continue
-            elif n==2 and contraction < cfg["min_contraction"]:
-                continue
-            found.append({"形态类型":"W底" if n==2 else f"{n}重底","points":pts,
-                          "neck":neck,"neck_idx":neck_idx,"low_price":min(prices),
-                          "contraction":contraction,"left_vol":vols[0],"right_vol":vols[-1],
-                          "prior_drop":prior_drop,"rebound_pct":rebound_pct,
-                          "right_pullback_vol_ratio":right_pullback_vol_ratio,
-                          "breakout_idx":breakout_idx,"confirmed":confirmed})
-    # 头肩底：左肩、头、右肩，头最低，两肩相近
+            neck_idx=int(neck_slice["high"].idxmax()); neck=float(h.loc[neck_idx,"high"])
+            rebound=(neck/lp-1)*100
+            if rebound<cfg["min_neck_rise"]: continue
+            if rp<lp:
+                if rp<lp*.95: continue
+                recover=h.iloc[right:min(right+4,len(h))]
+                if recover.empty or not bool((recover["close"]>=lp).any()): continue
+            lv,rv=float(h.loc[left,"volume"]),float(h.loc[right,"volume"])
+            if lv<=0 or rv>lv*cfg["right_vol_limit"]/100: continue
+            pull=h.iloc[neck_idx:right+1]
+            avg20=float(h.iloc[max(0,right-19):right+1]["volume"].mean())
+            pull_ratio=float(pull["volume"].mean()/avg20) if avg20>0 else 99
+            if pull_ratio>=1: continue
+            seg=h.iloc[left:right+1]; delta=seg["close"].diff()
+            upv=seg.loc[delta>0,"volume"].mean(); downv=seg.loc[delta<0,"volume"].mean()
+            if pd.isna(upv) or pd.isna(downv) or upv<=downv: continue
+            # 底部区间连续3日放量下跌直接排除
+            v20=h["volume"].rolling(20).mean(); invalid=False
+            for k in range(left+2,right+1):
+                ids=(k-2,k-1,k)
+                if all(float(h.loc[x,"close"])<float(h.loc[x-1,"close"])
+                    and pd.notna(v20.iloc[x]) and float(h.loc[x,"volume"])>float(v20.iloc[x])*2
+                    for x in ids):
+                    invalid=True; break
+            if invalid: continue
+            bi,confirmed=_breakout_info(h,neck,right,cfg)
+            found.append({"形态类型":"下降趋势反转W底","points":[left,right],"neck":neck,
+                "neck_idx":neck_idx,"low_price":min(lp,rp),"contraction":(1-rv/max(lv,1))*100,
+                "left_vol":lv,"right_vol":rv,"prior_drop":drop,"rebound_pct":rebound,
+                "right_pullback_vol_ratio":pull_ratio,"breakout_idx":bi,"confirmed":confirmed,
+                "trend_bottom":True,"pattern_start":left,"right_bottom":right})
+            break
+
+    # B类：多重底至少3个有效低点、60日前置跌幅>=15%、低点差<=4%、周期>=30日
+    for n in (3,4):
+        for j in range(max(0,len(lows)-16),len(lows)-n+1):
+            pts=lows[j:j+n]
+            if pts[-1]-pts[0]<30 or pts[-1]-pts[0]>cfg["lookback"]-5: continue
+            prices=[float(h.loc[x,"low"]) for x in pts]
+            if min(prices)<=0 or max(prices)/min(prices)-1>.04: continue
+            if any(pts[k+1]-pts[k]<5 for k in range(n-1)): continue
+            drop=_prior_decline(h,pts[0])
+            if drop is None or drop<15: continue
+            vols=[float(h.loc[x,"volume"]) for x in pts]
+            if any(vols[k+1]>=vols[k] for k in range(n-1)): continue
+            ns=h.iloc[pts[0]+1:pts[-1]]
+            if ns.empty: continue
+            ni=int(ns["high"].idxmax()); neck=float(h.loc[ni,"high"])
+            if neck<=max(prices)*1.025: continue
+            bi,confirmed=_breakout_info(h,neck,pts[-1],cfg)
+            found.append({"形态类型":"多重底","points":pts,"neck":neck,"neck_idx":ni,
+                "low_price":min(prices),"contraction":(1-vols[-1]/max(vols[0],1))*100,
+                "left_vol":vols[0],"right_vol":vols[-1],"prior_drop":drop,
+                "rebound_pct":(neck/min(prices)-1)*100,"right_pullback_vol_ratio":None,
+                "breakout_idx":bi,"confirmed":confirmed,"trend_bottom":True,
+                "pattern_start":pts[0],"right_bottom":pts[-1]})
+
+    # C类：头肩底前置60日跌幅>=20%，头部低于双肩至少5%
     for j in range(len(lows)-2):
         a,b,c=lows[j:j+3]
         if c-a>cfg["lookback"]-5 or b-a<cfg["min_gap"] or c-b<cfg["min_gap"]: continue
         lp,hp,rp=[float(h.loc[x,"low"]) for x in (a,b,c)]
-        if hp>=min(lp,rp)*0.97 or abs(lp-rp)/max(lp,rp)>max(cfg["tol"]/100,0.06): continue
-        left_peak=h.iloc[a+1:b]["high"]
-        right_peak=h.iloc[b+1:c]["high"]
-        if left_peak.empty or right_peak.empty: continue
-        neck=(float(left_peak.max())+float(right_peak.max()))/2
+        if min(lp,hp,rp)<=0 or hp>min(lp,rp)*.95: continue
+        if abs(lp-rp)/max(lp,rp)>max(cfg["tol"],.06): continue
+        drop=_prior_decline(h,a)
+        if drop is None or drop<20: continue
+        lpeak=h.iloc[a+1:b]["high"]; rpeak=h.iloc[b+1:c]["high"]
+        if lpeak.empty or rpeak.empty: continue
+        neck=(float(lpeak.max())+float(rpeak.max()))/2
         if neck<=max(lp,rp)*1.025: continue
-        found.append({"形态类型":"头肩底","points":[a,b,c],"neck":neck,
-                      "neck_idx":int(b+1+right_peak.argmax()),"low_price":hp,
-                      "contraction":(1-float(h.loc[c,"volume"])/max(float(h.loc[a,"volume"]),1))*100,
-                      "left_vol":float(h.loc[a,"volume"]),"right_vol":float(h.loc[c,"volume"])})
+        ni=int(b+1+rpeak.values.argmax()); bi,confirmed=_breakout_info(h,neck,c,cfg)
+        found.append({"形态类型":"头肩底","points":[a,b,c],"neck":neck,"neck_idx":ni,
+            "low_price":hp,"contraction":(1-float(h.loc[c,"volume"])/max(float(h.loc[a,"volume"]),1))*100,
+            "left_vol":float(h.loc[a,"volume"]),"right_vol":float(h.loc[c,"volume"]),
+            "prior_drop":drop,"rebound_pct":(neck/hp-1)*100,"right_pullback_vol_ratio":None,
+            "breakout_idx":bi,"confirmed":confirmed,"trend_bottom":True,
+            "pattern_start":a,"right_bottom":c})
     return found
 
 def analyze_one(code,name,cfg,quote=None):
     try:
         hist=fetch_history(code,cfg["start"],cfg["end"])
-        if hist.empty or len(hist)<40: return None
+        if hist.empty or len(hist)<60: return None
         cost=calc_cost_line(hist)
         h=hist.tail(cfg["lookback"]).reset_index(drop=True)
-        if len(h)<30: return None
+        if len(h)<35: return None
         patterns=detect_patterns(h,cfg)
         if not patterns: return None
-        p=patterns[-1]
-        weekly = make_weekly_history(hist)
-        weekly_ma10 = float(weekly["close"].tail(10).mean()) if len(weekly) >= 10 else None
-        weekly_bull = bool(weekly_ma10 is not None and float(weekly.iloc[-1]["close"]) >= weekly_ma10)
-        weekly_return4 = ((float(weekly.iloc[-1]["close"]) / float(weekly.iloc[-5]["close"]) - 1) * 100
-                          if len(weekly) >= 5 and float(weekly.iloc[-5]["close"]) > 0 else None)
-        last=h.iloc[-1]
-        close=float(last["close"])
-        avg20=float(h["volume"].tail(20).mean())
-        vol_ratio=float(last["volume"])/avg20 if avg20>0 else 0
-        # 反弹放量/回调缩量代理：上涨日均量与下跌日均量比值
+        p=max(patterns,key=lambda x:(x.get("breakout_idx") is not None,x["points"][-1]))
+        weekly=make_weekly_history(hist)
+        weekly_ma10=float(weekly["close"].tail(10).mean()) if len(weekly)>=10 else None
+        weekly_bull=bool(weekly_ma10 is not None and float(weekly.iloc[-1]["close"])>=weekly_ma10)
+        weekly_return4=((float(weekly.iloc[-1]["close"])/float(weekly.iloc[-5]["close"])-1)*100
+            if len(weekly)>=5 and float(weekly.iloc[-5]["close"])>0 else None)
+        last=h.iloc[-1]; close=float(last["close"])
+        avg20=float(h["volume"].tail(20).mean()); vol_ratio=float(last["volume"])/avg20 if avg20>0 else 0
         delta=h["close"].diff()
         upv=float(h.loc[delta>0,"volume"].tail(20).mean()) if (delta>0).any() else 0
         downv=float(h.loc[delta<0,"volume"].tail(20).mean()) if (delta<0).any() else 0
         flow_ratio=upv/downv if downv>0 else 0
         above_cost=pd.notna(cost) and close>cost
-        dist=(p["neck"]-close)/p["neck"]*100
-        breakout=(p.get("breakout_idx") is not None) or (close>p["neck"] and vol_ratio>=cfg["breakout_multiple"])
-        false_break=close<p["neck"] and float(last["high"])>p["neck"]*1.01 and (float(last["high"])-close)/max(float(last["high"]),0.01)>0.025
-        # 回踩：最近5日触及颈线附近，收盘仍守住且量低于20日均量
+        neck=float(p["neck"]); dist=(neck-close)/neck*100 if neck else 99
+        breakout=p.get("breakout_idx") is not None
+        confirmed=bool(p.get("confirmed"))
+        false_break=bool(close<neck and float(last["high"])>neck*1.01 and
+            (float(last["high"])-close)/max(float(last["high"]),.01)>.025)
         recent=h.tail(5)
-        pullback=bool((recent["low"]<=p["neck"]*1.015).any() and close>=p["neck"]*0.985 and vol_ratio<1.0)
-        if false_break: state="假突破风险"
-        elif p.get("breakout_idx") is not None and p.get("confirmed"): state="标准W底有效突破确认"
-        elif p.get("breakout_idx") is not None: state="标准W底放量突破待确认"
-        elif breakout: state="放量收盘突破"
-        elif pullback: state="突破后缩量回踩确认"
-        elif close>=p["neck"]: state="颈线上方待量能确认"
-        elif dist<=3: state="接近颈线"
-        else: state="底部构筑中"
+        pullback=bool((recent["low"]<=neck*1.03).any() and close>=neck*.97 and vol_ratio<1)
+        if false_break: state="颈线突破失败风险"
+        elif breakout and confirmed: state="放量突破颈线·有效确认"
+        elif breakout: state="放量突破颈线·待确认"
+        elif pullback: state="颈线附近缩量回踩"
+        elif dist<=3: state="接近颈线·等待突破"
+        else: state="趋势下跌后筑底"
         price=quote.get("price",close) if quote else close
         change=quote.get("change_pct") if quote else None
-        stock_return20=(close/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
-        relative_strength=(stock_return20-cfg["market"]["return20"]) if stock_return20 is not None and cfg["market"]["return20"] is not None else None
-        # 综合技术评分，不代表主力资金净流入
+        ret20=(close/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
+        rel=ret20-cfg["market"]["return20"] if ret20 is not None and cfg["market"]["return20"] is not None else None
+        market_weak=cfg["market"].get("above_cost") is not True
+        # 分级严格按形态确认、成本线、相对强弱组合，不用单一技术分数冒充评级条件
         score=0
-        score+=20 if p["contraction"]>=cfg["min_contraction"] else 10
-        score+=25 if breakout else (20 if pullback else 8 if close>=p["neck"] else 0)
+        score+=25 if breakout else 12
+        score+=15 if confirmed else 0
         score+=15 if above_cost else 0
-        score+=15 if flow_ratio>=1.15 else (8 if flow_ratio>=1 else 0)
-        score+=15 if (cfg["market"]["above_cost"] is True or (cfg["market"]["return20"] or 0)>0) else 5
-        score+=10 if (relative_strength is not None and relative_strength>0) else 0
+        score+=15 if rel is not None and rel>0 else (5 if rel is not None and rel>=-3 else 0)
+        score+=10 if flow_ratio>1 else 0
+        score+=10 if p["contraction"]>=20 else 0
         score+=5 if weekly_bull else 0
-        if false_break: score-=25
-        grade="S" if score>=85 and state in ("突破后缩量回踩确认","标准W底有效突破确认") else "A" if score>=75 else "B" if score>=55 else "C"
+        score+=5 if vol_ratio>=cfg["breakout_multiple"] else 0
+        grade="C"
+        if breakout and confirmed and above_cost and rel is not None and rel>0: grade="S"
+        elif breakout and (pullback or confirmed) and (above_cost or abs(close/cost-1)<=.03 if pd.notna(cost) and cost>0 else False) and rel is not None and rel>0: grade="A"
+        elif p["contraction"]>=10 and flow_ratio>=1 and (rel is None or rel>=-3): grade="B"
         if false_break: grade="排除"
+        if not above_cost and grade in ("S","A"): grade="B"
+        if market_weak and grade=="S": grade="A"
+        if rel is not None and rel < -8 and not above_cost: grade="排除"
         return {"代码":code,"名称":name,"形态类型":p["形态类型"],"当前价":round(price,2),
             "涨跌幅%":round(change,2) if change is not None else None,
-            "关键低点":round(p["low_price"],2),"颈线":round(p["neck"],2),
+            "关键低点":round(p["low_price"],2),"颈线":round(neck,2),
             "缩量比例%":round(p["contraction"],1),"反弹/回调量比":round(flow_ratio,2),
             "前置下跌幅度%":round(p["prior_drop"],1) if p.get("prior_drop") is not None else None,
             "左底至颈线反弹%":round(p["rebound_pct"],1) if p.get("rebound_pct") is not None else None,
             "右底回调量/20日均量":round(p["right_pullback_vol_ratio"],2) if p.get("right_pullback_vol_ratio") is not None else None,
-            "突破确认":("已确认" if p.get("confirmed") else "待确认") if p.get("breakout_idx") is not None else "未突破",
+            "突破确认":"已确认" if breakout and confirmed else "待确认" if breakout else "未突破",
             "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
-            "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,
-            "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
+            "高于成本线":above_cost,"个股20日涨跌幅%":round(ret20,2) if ret20 is not None else None,
+            "相对大盘强弱":round(rel,2) if rel is not None else None,
             "周K趋势":"周收盘在10周均线上方" if weekly_bull else "周线偏弱/数据不足",
             "周K近4周涨跌幅%":round(weekly_return4,2) if weekly_return4 is not None else None,
-            "左底":round(float(h.loc[p["points"][0],"low"]),2),"头部":round(float(h.loc[p["points"][1],"low"]),2) if len(p["points"])>=3 else None,
-            "右底":round(float(h.loc[p["points"][-1],"low"]),2),"位置":state,
-            "形态状态":state,"评分":score,"评级":grade,"_spark":[round(float(x),3) for x in h["close"].tail(30).tolist()],"_hist":h,
-            "_points":p["points"],"_market":cfg["market"]}
+            "左底":round(float(h.loc[p["points"][0],"low"]),2),
+            "头部":round(float(h.loc[p["points"][1],"low"]),2) if len(p["points"])>=3 else None,
+            "右底":round(float(h.loc[p["points"][-1],"low"]),2),"位置":state,"形态状态":"趋势下跌后筑底",
+            "评分":score,"评级":grade,"_spark":[round(float(x),3) for x in h["close"].tail(30)],
+            "_hist":h,"_points":p["points"],"_neck_idx":p["neck_idx"],
+            "_breakout_idx":p.get("breakout_idx"),"_pattern_start":p.get("pattern_start"),
+            "_right_bottom":p.get("right_bottom"),"_market":cfg["market"]}
     except Exception:
         return None
 
 def draw_chart(item):
-    h=item["_hist"]
-    fig=go.Figure(data=[go.Candlestick(x=h["date"],open=h["open"],high=h["high"],low=h["low"],close=h["close"],name="日K")])
-    pts=item["_points"]
+    h=item["_hist"]; pts=item["_points"]
+    fig=go.Figure(data=[go.Candlestick(x=h["date"],open=h["open"],high=h["high"],
+        low=h["low"],close=h["close"],name="日K")])
+    # 前置下跌段、底部点位、颈线和突破位
+    start=item.get("_pattern_start")
+    right=item.get("_right_bottom")
+    if start is not None and right is not None and start<right:
+        fig.add_vrect(x0=h.loc[start,"date"],x1=h.loc[right,"date"],
+            fillcolor="rgba(90,130,180,0.10)",line_width=0,annotation_text="下降趋势后筑底")
+        fig.add_trace(go.Scatter(x=h.loc[start:right,"date"],y=h.loc[start:right,"low"],
+            mode="lines",line=dict(color="#778899",dash="dot"),name="下跌/筑底区间"))
     fig.add_trace(go.Scatter(x=h.loc[pts,"date"],y=h.loc[pts,"low"],mode="markers+text",
         text=[f"底{i+1}" for i in range(len(pts))],textposition="bottom center",
-        marker=dict(size=11,symbol="triangle-up"),name="底部"))
+        marker=dict(size=11,symbol="triangle-up"),name="底部点位"))
     neck=float(item["颈线"])
     fig.add_hline(y=neck,line_dash="dash",annotation_text=f"颈线 {neck:.2f}")
     cost=item["无穷成本线(近似)"]
-    if cost is not None: fig.add_hline(y=cost,line_dash="dot",annotation_text=f"成本线近似 {cost:.2f}")
+    if cost is not None: fig.add_hline(y=cost,line_dash="dot",annotation_text=f"无穷成本线(近似) {cost:.2f}")
+    bi=item.get("_breakout_idx")
+    if bi is not None and bi<len(h):
+        fig.add_trace(go.Scatter(x=[h.loc[bi,"date"]],y=[h.loc[bi,"close"]],
+            mode="markers+text",text=["放量突破"],textposition="top center",
+            marker=dict(size=12,symbol="star"),name="突破位"))
+    if len(pts)==2:
+        a,b=pts
+        fig.add_vrect(x0=h.loc[a,"date"],x1=h.loc[b,"date"],
+            fillcolor="rgba(60,180,120,0.12)",line_width=0,annotation_text="右底缩量观察区")
     fig.update_layout(height=540,xaxis_rangeslider_visible=False,margin=dict(l=20,r=20,t=35,b=20))
     return fig
 
@@ -429,7 +490,7 @@ if run_scan:
         market=get_index_state(start,today)
         cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
              "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
-             "strict_w":strict_w,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
+             "strict_w":True,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
              "max_w_gap":max_w_gap,"min_neck_rise":min_neck_rise,"right_vol_limit":right_vol_limit,
              "start":start,"end":today,"market":market}
         st.subheader("市场环境")
@@ -438,7 +499,7 @@ if run_scan:
         m2.metric("指数20日涨跌幅",f'{market["return20"]:.2f}%' if market["return20"] is not None else "暂无")
         m3.metric("指数近似成本线",f'{market["cost"]:.2f}' if market.get("cost") is not None and pd.notna(market["cost"]) else "暂无")
         if market["above_cost"] is not True:
-            st.warning("指数尚未确认站上近似成本线：按弱势/反弹环境处理，降低候选评级，不将反弹直接视为反转。")
+            st.warning("指数尚未确认站上无穷成本线：按弱势/震荡/反弹环境处理，仅保留底部候选，不将反弹直接视为牛市反转。")
         rows=list(stocks.itertuples(index=False,name=None))
         quote_map=get_sina_quotes([str(c) for c,n in rows])
         results=[]
