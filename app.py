@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import akshare as ak
 import pandas as pd
+import requests
+import re
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -37,8 +39,43 @@ def get_stock_list():
     out.columns = ["代码", "名称"]
     out["代码"] = out["代码"].astype(str).str.zfill(6)
     out["名称"] = out["名称"].astype(str)
-    out = out[out["代码"].str.fullmatch(r"\\d{6}")]
+    out = out[out["代码"].str.fullmatch(r"\d{6}")]
     return out.dropna().drop_duplicates(subset=["代码"]).reset_index(drop=True)
+
+@st.cache_data(ttl=60, show_spinner=False)
+def get_tencent_quotes(codes):
+    """腾讯 qt.gtimg.cn 实时报价；分批请求，避免单次URL过长。"""
+    quotes = {}
+    session = requests.Session()
+    for start_idx in range(0, len(codes), 80):
+        batch = codes[start_idx:start_idx + 80]
+        symbols = [("sh" if code.startswith(("5", "6", "9")) else "sz") + code for code in batch]
+        try:
+            resp = session.get(
+                "https://qt.gtimg.cn/q=" + ",".join(symbols),
+                timeout=(5, 12),
+                headers={"Referer": "https://gu.qq.com/"}
+            )
+            resp.raise_for_status()
+            resp.encoding = "gbk"
+            for line in resp.text.splitlines():
+                m = re.search(r'v_(sh|sz)(\\d{6})="([^"]*)"', line)
+                if not m:
+                    continue
+                fields = m.group(3).split("~")
+                if len(fields) < 5:
+                    continue
+                code = m.group(2)
+                name = fields[1]
+                price = pd.to_numeric(fields[3], errors="coerce")
+                prev_close = pd.to_numeric(fields[4], errors="coerce")
+                if pd.notna(price) and float(price) > 0:
+                    change_pct = ((float(price) / float(prev_close)) - 1) * 100 if pd.notna(prev_close) and float(prev_close) > 0 else None
+                    quotes[code] = {"name": name, "price": float(price), "change_pct": change_pct}
+        except Exception:
+            # 腾讯实时报价不可用时，继续用日K最新收盘价，不中断扫描
+            continue
+    return quotes
 
 def find_local_lows(close):
     lows = []
@@ -48,7 +85,7 @@ def find_local_lows(close):
             lows.append(i)
     return lows
 
-def analyze_one(code, name, cfg):
+def analyze_one(code, name, cfg, quote=None):
     try:
         # 腾讯日K优先，新浪日K备用；扫描过程不再调用东方财富 push2/push2his
         market_code = ("sh" if code.startswith(("5", "6", "9")) else "sz") + code
@@ -122,7 +159,7 @@ def analyze_one(code, name, cfg):
                 else:
                     level = "一级：W底初步形成"
                 candidates.append({
-                    "代码": code, "名称": name, "当前价": last_close,
+                    "代码": code, "名称": name, "当前价": current_price,\n                    "涨跌幅%": round(change_pct, 2) if change_pct is not None else None,\n                    "现价来源": "腾讯实时" if quote else "日K收盘价",
                     "左底日期": hist.loc[li, "date"].strftime("%Y-%m-%d"),
                     "左底价": left_price, "左底成交量": left_vol,
                     "右底日期": hist.loc[ri, "date"].strftime("%Y-%m-%d"),
@@ -170,7 +207,7 @@ if run_scan:
         status = st.empty()
         rows = list(stocks.itertuples(index=False, name=None))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(analyze_one, str(code), str(name), cfg): i for i, (code, name) in enumerate(rows)}
+            futures = {pool.submit(analyze_one, str(code), str(name), cfg, quote_map.get(str(code))): i for i, (code, name) in enumerate(rows)}
             for done, future in enumerate(as_completed(futures), 1):
                 result = future.result()
                 if result:
