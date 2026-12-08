@@ -411,8 +411,28 @@ def analyze_one(code,name,cfg,quote=None):
         neck=float(p["neck"]); dist=(neck-close)/neck*100 if neck else 99
         breakout=p.get("breakout_idx") is not None
         confirmed=bool(p.get("confirmed"))
-        false_break=bool(close<neck and float(last["high"])>neck*1.01 and
+        # 突破后连续3个交易日收盘跌回颈线下方，或底部结构再度破位，判定失效
+        invalid_break=False
+        bi=p.get("breakout_idx")
+        if bi is not None:
+            post=h.iloc[bi+1:]
+            for k in range(2,len(post)):
+                if bool((post.iloc[k-2:k+1]["close"]<neck).all()):
+                    invalid_break=True
+                    break
+        broken_low=bool(float(h.tail(20)["low"].min()) < float(p["low_price"])*.95)
+        false_break=invalid_break or broken_low or bool(close<neck and float(last["high"])>neck*1.01 and
             (float(last["high"])-close)/max(float(last["high"]),.01)>.025)
+        # 各类底部形态统一检查底部区间连续3日放量下跌
+        v20_all=h["volume"].rolling(20).mean()
+        area_start=int(p.get("points",[0])[0]); area_end=int(p.get("right_bottom",p["points"][-1]))
+        for k in range(max(area_start+2,2),min(area_end+1,len(h))):
+            ids=(k-2,k-1,k)
+            if all(float(h.loc[x,"close"])<float(h.loc[x-1,"close"])
+                and pd.notna(v20_all.iloc[x]) and float(h.loc[x,"volume"])>float(v20_all.iloc[x])*2
+                for x in ids):
+                false_break=True
+                break
         recent=h.tail(5)
         pullback=bool((recent["low"]<=neck*1.03).any() and close>=neck*.97 and vol_ratio<1)
         if false_break: state="颈线突破失败风险"
