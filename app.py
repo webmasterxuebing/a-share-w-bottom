@@ -59,7 +59,7 @@ def get_tencent_quotes(codes):
             resp.raise_for_status()
             resp.encoding = "gbk"
             for line in resp.text.splitlines():
-                m = re.search(r'v_(sh|sz)(\\d{6})="([^"]*)"', line)
+                m = re.search(r'v_(sh|sz)(\d{6})="([^"]*)"', line)
                 if not m:
                     continue
                 fields = m.group(3).split("~")
@@ -159,7 +159,9 @@ def analyze_one(code, name, cfg, quote=None):
                 else:
                     level = "一级：W底初步形成"
                 candidates.append({
-                    "代码": code, "名称": name, "当前价": current_price,\n                    "涨跌幅%": round(change_pct, 2) if change_pct is not None else None,\n                    "现价来源": "腾讯实时" if quote else "日K收盘价",
+                    "代码": code, "名称": name, "当前价": current_price,
+                    "涨跌幅%": round(change_pct, 2) if change_pct is not None else None,
+                    "现价来源": "腾讯实时" if quote else "日K收盘价",
                     "左底日期": hist.loc[li, "date"].strftime("%Y-%m-%d"),
                     "左底价": left_price, "左底成交量": left_vol,
                     "右底日期": hist.loc[ri, "date"].strftime("%Y-%m-%d"),
