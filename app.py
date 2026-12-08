@@ -151,6 +151,8 @@ def analyze_one(code, name, cfg, quote=None):
                     continue
                 last = hist.iloc[-1]
                 last_close = float(last["close"])
+                current_price = quote.get("price", last_close) if quote else last_close
+                change_pct = quote.get("change_pct") if quote else None
                 dist_neck = (neck - last_close) / neck * 100
                 if last_close >= neck:
                     level = "三级：放量突破确认"
@@ -208,6 +210,7 @@ if run_scan:
         progress = st.progress(0)
         status = st.empty()
         rows = list(stocks.itertuples(index=False, name=None))
+        quote_map = get_tencent_quotes([str(code) for code, _ in rows])
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(analyze_one, str(code), str(name), cfg, quote_map.get(str(code))): i for i, (code, name) in enumerate(rows)}
             for done, future in enumerate(as_completed(futures), 1):
