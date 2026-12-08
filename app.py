@@ -25,14 +25,20 @@ with st.sidebar:
     scan_limit = st.selectbox("扫描范围", ["全市场（耗时较长）", "先扫描前300只（测试）"], index=1)
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
-    df = ak.stock_zh_a_spot_em()
-    code_col = "代码"
-    name_col = "名称"
-    if code_col not in df.columns or name_col not in df.columns:
-        raise RuntimeError("行情列表字段发生变化，暂时无法识别代码和名称")
-    return df[[code_col, name_col]].dropna().astype(str).drop_duplicates(subset=[code_col])
+    # 使用 AKShare 的非东方财富股票列表接口，避免启动扫描时请求 push2 实时行情
+    df = ak.stock_info_a_code_name()
+    code_col = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
+    name_col = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
+    if code_col is None or name_col is None:
+        raise RuntimeError(f"股票列表字段无法识别：{list(df.columns)}")
+    out = df[[code_col, name_col]].copy()
+    out.columns = ["代码", "名称"]
+    out["代码"] = out["代码"].astype(str).str.zfill(6)
+    out["名称"] = out["名称"].astype(str)
+    out = out[out["代码"].str.fullmatch(r"\\d{6}")]
+    return out.dropna().drop_duplicates(subset=["代码"]).reset_index(drop=True)
 
 def find_local_lows(close):
     lows = []
@@ -44,10 +50,32 @@ def find_local_lows(close):
 
 def analyze_one(code, name, cfg):
     try:
-        hist = ak.stock_zh_a_hist(symbol=code, period="daily", start_date=cfg["start"], end_date=cfg["end"], adjust="qfq")
+        # 腾讯日K优先，新浪日K备用；扫描过程不再调用东方财富 push2/push2his
+        market_code = ("sh" if code.startswith(("5", "6", "9")) else "sz") + code
+        hist = None
+        last_error = None
+        for source in ("tx", "sina"):
+            try:
+                if source == "tx":
+                    candidate = ak.stock_zh_a_hist_tx(symbol=market_code, start_date=cfg["start"], end_date=cfg["end"], adjust="qfq")
+                else:
+                    candidate = ak.stock_zh_a_daily(symbol=market_code, start_date=cfg["start"], end_date=cfg["end"], adjust="qfq")
+                if candidate is not None and not candidate.empty:
+                    hist = candidate.copy()
+                    break
+            except Exception as exc:
+                last_error = exc
+                time.sleep(0.25)
         if hist is None or hist.empty or len(hist) < 20:
             return None
-        hist = hist.rename(columns={"日期":"date", "开盘":"open", "收盘":"close", "最高":"high", "最低":"low", "成交量":"volume"})
+        # 兼容腾讯/新浪接口不同字段命名
+        aliases = {
+            "日期":"date", "date":"date", "开盘":"open", "open":"open",
+            "收盘":"close", "close":"close", "最高":"high", "high":"high",
+            "最低":"low", "low":"low", "成交量":"volume", "volume":"volume",
+            "成交额":"amount", "amount":"amount"
+        }
+        hist = hist.rename(columns={c: aliases[c] for c in hist.columns if c in aliases})
         needed = ["date", "open", "close", "high", "low", "volume"]
         if not all(c in hist.columns for c in needed):
             return None
