@@ -333,7 +333,8 @@ def analyze_one(code,name,cfg,quote=None):
             "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
             "周K趋势":"周收盘在10周均线上方" if weekly_bull else "周线偏弱/数据不足",
             "周K近4周涨跌幅%":round(weekly_return4,2) if weekly_return4 is not None else None,
-            "左底":round(float(h.loc[p["points"][0],"low"]),2),"头部":round(float(h.loc[p["points"][1],"low"]),2) if len(p["points"])>=3 else None,\n            "右底":round(float(h.loc[p["points"][-1],"low"]),2),"位置":state,\n            "形态状态":state,"评分":score,"评级":grade,"_spark":[round(float(x),3) for x in h["close"].tail(30).tolist()],"_hist":h,
+            "左底":round(float(h.loc[p["points"][0],"low"]),2),"头部":round(float(h.loc[p["points"][1],"low"]),2) if len(p["points"])>=3 else None,
+            "右底":round(float(h.loc[p["points"][-1],"low"]),2),"位置":state,\n            "形态状态":state,"评分":score,"评级":grade,"_spark":[round(float(x),3) for x in h["close"].tail(30).tolist()],"_hist":h,
             "_points":p["points"],"_market":cfg["market"]}
     except Exception:
         return None
