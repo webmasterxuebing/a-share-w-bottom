@@ -13,7 +13,7 @@ st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="�
 st.title("📈 A股低位底部形态选股雷达 V2.0")
 st.caption("新浪实时行情 · 腾讯前复权日K · 周K趋势确认（日K合成）· W底 / 多重底 / 头肩底")
 st.info("数据源：实时价格使用新浪行情；个股历史日K统一使用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
-st.info("无穷成本线采用近似算法：上市以来累计成交额 ÷ 累计成交量（腾讯历史成交量按手换算为股）。仅在历史源同时提供可靠成交额与成交量时计算；该值不是所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
+st.info("无穷成本线采用成交量加权均价估算：逐日计算（最高价+最低价+收盘价）÷3作为当日典型成交价，再按当日成交量累计加权。无需依赖历史成交额字段；使用腾讯前复权日K计算，属于市场平均成本近似指标，并非所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
 with st.sidebar:
     st.header("扫描参数")
@@ -159,8 +159,8 @@ def get_index_state(start, end):
                 if len(h)>30: break
         except Exception: pass
     if h.empty: return {"state":"指数数据不可用","above_cost":None,"return20":None,"hist":h}
-    # 指数成本线同样使用累计成交额/成交量近似值
-    cost = (h["amount"].sum()/h["volume"].sum()) if "amount" in h and h["volume"].sum()>0 else float("nan")
+    # 指数成本线使用日K典型价按成交量加权，避免依赖成交额字段及单位
+    cost = calc_cost_line(h)
     last=float(h.iloc[-1]["close"])
     ret=(last/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
     return {"state":"站上成本线" if pd.notna(cost) and last>cost else "成本线下方/数据不足",
@@ -168,12 +168,24 @@ def get_index_state(start, end):
             "return20":ret,"hist":h}
 
 def calc_cost_line(hist):
-    # 同一历史源的累计成交额/累计成交量；若缺少成交额则无法计算
-    if "amount" not in hist.columns or hist["volume"].sum()<=0 or hist["amount"].isna().all():
+    """以每日典型价=(最高+最低+收盘)/3，按成交量累计加权估算上市以来平均成本。
+    不依赖成交额字段；历史价格应来自同一前复权口径。
+    """
+    required = {"high", "low", "close", "volume"}
+    if hist is None or hist.empty or not required.issubset(hist.columns):
         return float("nan")
-    v=hist["volume"].clip(lower=0)
-    a=hist["amount"].clip(lower=0)
-    return float(a.sum()/(v.sum()*100)) if v.sum()>0 else float("nan")
+    h = hist[["high", "low", "close", "volume"]].copy()
+    for col in required:
+        h[col] = pd.to_numeric(h[col], errors="coerce")
+    h = h.dropna(subset=["high", "low", "close", "volume"])
+    h = h[(h["volume"] > 0) & (h["high"] > 0) & (h["low"] > 0) & (h["close"] > 0)]
+    if h.empty:
+        return float("nan")
+    typical_price = (h["high"] + h["low"] + h["close"]) / 3.0
+    total_volume = float(h["volume"].sum())
+    if total_volume <= 0:
+        return float("nan")
+    return float((typical_price * h["volume"]).sum() / total_volume)
 
 def detect_patterns(h, cfg):
     lows=get_local_lows(h["low"])
@@ -357,4 +369,4 @@ else:
     st.caption("尚无扫描结果。点击左侧“开始扫描”后显示候选股票及K线标注。")
 
 st.divider()
-st.caption("风险说明：形态和量价评分是规则化筛选，不保证收益。成交量比值仅为资金行为代理，不等于主力净流入。无穷成本线为累计成交额/累计成交量近似值，受历史数据完整性和单位影响。指数成本线仅在数据源提供成交额时计算。请人工核验数据与形态。")
+st.caption("风险说明：形态和量价评分是规则化筛选，不保证收益。成交量比值仅为资金行为代理，不等于主力净流入。无穷成本线按每日（最高价+最低价+收盘价）/3作为典型价，并以成交量累计加权估算；受历史行情完整性、复权处理及成交量质量影响，不等同于逐笔成交成本。请人工核验数据与形态。")
