@@ -223,7 +223,8 @@ def analyze_one(code,name,cfg,quote=None):
             "关键低点":round(p["low_price"],2),"颈线":round(p["neck"],2),
             "缩量比例%":round(p["contraction"],1),"反弹/回调量比":round(flow_ratio,2),
             "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
-            "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,\n            "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
+            "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,
+            "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
             "形态状态":state,"评分":score,"评级":grade,"_hist":h,
             "_points":p["points"],"_market":cfg["market"]}
     except Exception:
