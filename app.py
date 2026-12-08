@@ -32,10 +32,15 @@ with st.sidebar:
 def get_stock_list():
     errors = []
     # 主列表接口失败时，回退新浪 A 股现货列表
-    for source in ("code_name", "sina_spot"):
+    for source in ("code_name", "sina_spot_new", "sina_spot_legacy"):
         for attempt in range(3):
             try:
-                df = ak.stock_info_a_code_name() if source == "code_name" else ak.stock_zh_a_spot()
+                if source == "code_name":
+                    df = ak.stock_info_a_code_name()
+                elif source == "sina_spot_new":
+                    df = ak.stock_zh_a_spot_sina()
+                else:
+                    df = ak.stock_zh_a_spot()
                 cc = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
                 nc = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
                 if cc is None or nc is None:
