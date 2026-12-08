@@ -34,6 +34,12 @@ with st.sidebar:
     min_gap = st.slider("底部最少间隔（交易日）", 3, 25, 5)
     max_gap = st.slider("底部最多间隔（交易日）", 10, 60, 40)
     min_contraction = st.slider("右底缩量最低比例（%）", 0, 80, 10, 5)
+    strict_w = st.checkbox("启用「趋势下跌后标准W底」硬筛选", value=True)
+    min_prior_drop = st.slider("左底前60日最低跌幅（%）", 10, 40, 20, 1)
+    min_w_gap = st.slider("标准W底左右底最少间隔", 20, 40, 20, 1)
+    max_w_gap = st.slider("标准W底左右底最多间隔", 40, 60, 60, 1)
+    min_neck_rise = st.slider("左底反弹至颈线最低幅度（%）", 5, 20, 10, 1)
+    right_vol_limit = st.slider("右底成交量不高于左底（%）", 40, 90, 70, 5)
     breakout_multiple = st.slider("突破放量倍数（相对20日均量）", 1.0, 3.0, 1.5, 0.1)
     market_filter = st.checkbox("启用大盘环境与相对强弱过滤", value=True)
     workers = st.select_slider("并发请求数", options=[1, 2, 3, 4, 5, 6], value=3)
@@ -250,10 +256,63 @@ def detect_patterns(h, cfg):
             if neck <= max(prices)*1.025: continue
             vols=[float(h.loc[i,"volume"]) for i in pts]
             contraction=(1-vols[-1]/max(vols[0],1))*100
-            if n==2 and contraction < cfg["min_contraction"]: continue
+            breakout_idx=None
+            confirmed=False
+            prior_drop=None
+            rebound_pct=None
+            right_pullback_vol_ratio=None
+            if n==2 and cfg.get("strict_w", True):
+                left, right = pts
+                prior = h.iloc[max(0, left-60):left+1]
+                prior_peak = float(prior["high"].max()) if not prior.empty else 0
+                prior_drop = (prior_peak / prices[0] - 1) * 100 if prices[0] > 0 else 0
+                if prior_drop < cfg.get("min_prior_drop", 20): continue
+                closes = h["close"].astype(float)
+                ma5, ma10, ma20 = closes.rolling(5).mean(), closes.rolling(10).mean(), closes.rolling(20).mean()
+                if left < 24 or not (ma5.iloc[left] < ma10.iloc[left] < ma20.iloc[left]): continue
+                if not (ma5.iloc[left] < ma5.iloc[left-5] and ma10.iloc[left] < ma10.iloc[left-5]
+                        and ma20.iloc[left] < ma20.iloc[left-5]): continue
+                if left + 3 >= len(h) or float(h.iloc[left+1:left+4]["low"].min()) < prices[0]: continue
+                gap = right - left
+                if gap < cfg.get("min_w_gap", 20) or gap > cfg.get("max_w_gap", 60): continue
+                rebound_pct = (neck / prices[0] - 1) * 100
+                if rebound_pct < cfg.get("min_neck_rise", 10): continue
+                if prices[1] < prices[0] * 0.95 or prices[1] > prices[0] * 1.05: continue
+                if prices[1] < prices[0]:
+                    recover = h.iloc[right:min(right+4, len(h))]
+                    if recover.empty or not (recover["close"] >= prices[0]).any(): continue
+                if vols[1] > vols[0] * cfg.get("right_vol_limit", 70) / 100: continue
+                pullback_vol = h.iloc[neck_idx:right+1]["volume"]
+                avg20_at_right = h.iloc[max(0, right-19):right+1]["volume"].mean()
+                right_pullback_vol_ratio = float(pullback_vol.mean() / avg20_at_right) if avg20_at_right > 0 and not pullback_vol.empty else 99
+                if right_pullback_vol_ratio >= 1: continue
+                segment = h.iloc[left:right+1]
+                dclose = segment["close"].diff()
+                up_vol = segment.loc[dclose > 0, "volume"].mean()
+                down_vol = segment.loc[dclose < 0, "volume"].mean()
+                if pd.isna(up_vol) or pd.isna(down_vol) or up_vol <= down_vol: continue
+                for bi in range(right+1, len(h)):
+                    prev20 = h.iloc[max(0, bi-20):bi]["volume"].mean()
+                    if float(h.iloc[bi]["close"]) > neck and prev20 > 0 and float(h.iloc[bi]["volume"]) >= prev20 * cfg["breakout_multiple"]:
+                        breakout_idx = bi
+                        later = h.iloc[bi+1:min(bi+4, len(h))]
+                        held_three = len(later) >= 3 and bool((later["close"] >= neck).all())
+                        retest = False
+                        if not later.empty:
+                            retest = bool(((later["low"] >= neck * 0.97) & (later["low"] <= neck * 1.03)
+                                           & (later["close"] >= neck * 0.97)
+                                           & (later["volume"] < avg20_at_right)).any())
+                        confirmed = held_three or retest
+                        break
+                if breakout_idx is None: continue
+            elif n==2 and contraction < cfg["min_contraction"]:
+                continue
             found.append({"形态类型":"W底" if n==2 else f"{n}重底","points":pts,
                           "neck":neck,"neck_idx":neck_idx,"low_price":min(prices),
-                          "contraction":contraction,"left_vol":vols[0],"right_vol":vols[-1]})
+                          "contraction":contraction,"left_vol":vols[0],"right_vol":vols[-1],
+                          "prior_drop":prior_drop,"rebound_pct":rebound_pct,
+                          "right_pullback_vol_ratio":right_pullback_vol_ratio,
+                          "breakout_idx":breakout_idx,"confirmed":confirmed})
     # 头肩底：左肩、头、右肩，头最低，两肩相近
     for j in range(len(lows)-2):
         a,b,c=lows[j:j+3]
@@ -303,6 +362,8 @@ def analyze_one(code,name,cfg,quote=None):
         recent=h.tail(5)
         pullback=bool((recent["low"]<=p["neck"]*1.015).any() and close>=p["neck"]*0.985 and vol_ratio<1.0)
         if false_break: state="假突破风险"
+        elif p.get("breakout_idx") is not None and p.get("confirmed"): state="标准W底有效突破确认"
+        elif p.get("breakout_idx") is not None: state="标准W底放量突破待确认"
         elif breakout: state="放量收盘突破"
         elif pullback: state="突破后缩量回踩确认"
         elif close>=p["neck"]: state="颈线上方待量能确认"
@@ -328,6 +389,10 @@ def analyze_one(code,name,cfg,quote=None):
             "涨跌幅%":round(change,2) if change is not None else None,
             "关键低点":round(p["low_price"],2),"颈线":round(p["neck"],2),
             "缩量比例%":round(p["contraction"],1),"反弹/回调量比":round(flow_ratio,2),
+            "前置下跌幅度%":round(p["prior_drop"],1) if p.get("prior_drop") is not None else None,
+            "左底至颈线反弹%":round(p["rebound_pct"],1) if p.get("rebound_pct") is not None else None,
+            "右底回调量/20日均量":round(p["right_pullback_vol_ratio"],2) if p.get("right_pullback_vol_ratio") is not None else None,
+            "突破确认":("已确认" if p.get("confirmed") else "待确认") if p.get("breakout_idx") is not None else "未突破",
             "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
             "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,
             "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
@@ -364,6 +429,8 @@ if run_scan:
         market=get_index_state(start,today)
         cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
              "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
+             "strict_w":strict_w,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
+             "max_w_gap":max_w_gap,"min_neck_rise":min_neck_rise,"right_vol_limit":right_vol_limit,
              "start":start,"end":today,"market":market}
         st.subheader("市场环境")
         m1,m2,m3=st.columns(3)
@@ -422,12 +489,12 @@ if results:
         if not rows:
             st.caption("暂无符合条件的股票")
             return
-        fields=["代码","名称","当前价","涨跌幅%","形态类型","形态状态","左底","头部","右底","颈线","缩量比例%","反弹/回调量比","突破量倍数","无穷成本线(近似)","个股20日涨跌幅%","相对大盘强弱","位置","_spark"]
+        fields=["代码","名称","当前价","涨跌幅%","形态类型","形态状态","左底","头部","右底","颈线","缩量比例%","反弹/回调量比","前置下跌幅度%","左底至颈线反弹%","右底回调量/20日均量","突破确认","突破量倍数","无穷成本线(近似)","个股20日涨跌幅%","相对大盘强弱","位置","_spark"]
         data=[]
         for r in rows:
             data.append({k:r.get(k) for k in fields})
         df=pd.DataFrame(data)
-        df=df.rename(columns={"当前价":"现价","形态类型":"形态","形态状态":"状态","缩量比例%":"缩量比","反弹/回调量比":"反弹/回调量比","突破量倍数":"突破量比","无穷成本线(近似)":"成本线","个股20日涨跌幅%":"20日涨跌%","相对大盘强弱":"相对大盘","_spark":"K线标注"})
+        df=df.rename(columns={"当前价":"现价","形态类型":"形态","形态状态":"状态","缩量比例%":"缩量比","反弹/回调量比":"反弹/回调量比","前置下跌幅度%":"前跌幅","左底至颈线反弹%":"颈线反弹","右底回调量/20日均量":"右底量比","突破量倍数":"突破量比","无穷成本线(近似)":"成本线","个股20日涨跌幅%":"20日涨跌%","相对大盘强弱":"相对大盘","_spark":"K线标注"})
         column_cfg={
             "代码":st.column_config.TextColumn("代码",width="small"),
             "名称":st.column_config.TextColumn("名称",width="small"),
@@ -439,6 +506,9 @@ if results:
             "颈线":st.column_config.NumberColumn("颈线",format="%.2f"),
             "缩量比":st.column_config.NumberColumn("缩量比",format="%.1f"),
             "突破量比":st.column_config.NumberColumn("突破量比",format="%.2f"),
+            "前跌幅":st.column_config.NumberColumn("前跌幅",format="%.1f"),
+            "颈线反弹":st.column_config.NumberColumn("颈线反弹",format="%.1f"),
+            "右底量比":st.column_config.NumberColumn("右底量比",format="%.2f"),
             "成本线":st.column_config.NumberColumn("成本线",format="%.2f"),
             "20日涨跌%":st.column_config.NumberColumn("20日涨跌%",format="%.2f"),
             "相对大盘":st.column_config.NumberColumn("相对大盘",format="%.2f"),
