@@ -1,246 +1,300 @@
 import time
+import re
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import akshare as ak
 import pandas as pd
 import requests
-import re
 import plotly.graph_objects as go
 import streamlit as st
 
-st.set_page_config(page_title="A股W底缩量选股雷达", page_icon="📈", layout="wide")
-
-st.title("📈 A股W底缩量选股雷达")
-st.caption("扫描最近60个交易日的日K线：双底接近、间隔合理、左底放量于右底，并识别颈线突破。")
-
-st.info("数据来自公开行情接口。全市场扫描需要逐只读取历史K线，耗时较长；遇到数据源限流或断连时会跳过失败股票，请稍后重试。")
+st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
+st.title("📈 A股低位底部形态选股雷达 V2.0")
+st.caption("W底 / 多重底 / 头肩底 · 量价确认 · 无穷成本均线近似参考 · 大盘环境过滤")
+st.info("无穷成本线采用近似算法：上市以来累计成交额 ÷ 累计成交量。不同数据源单位可能不同，程序统一用同一历史源计算；该值不是所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
 with st.sidebar:
     st.header("扫描参数")
-    lookback = st.slider("回看交易日", 40, 120, 60, 5)
-    bottom_tolerance = st.slider("双底价格差上限（%）", 1.0, 8.0, 3.0, 0.5)
-    min_gap = st.slider("两底最少间隔（交易日）", 3, 20, 5)
-    max_gap = st.slider("两底最多间隔（交易日）", 10, 45, 30)
-    min_contraction = st.slider("右底最少缩量比例（%）", 0, 80, 10, 5)
+    lookback = st.slider("形态回看交易日", 60, 180, 120, 10)
+    bottom_tolerance = st.slider("底部价格差上限（%）", 1.0, 10.0, 4.0, 0.5)
+    min_gap = st.slider("底部最少间隔（交易日）", 3, 25, 5)
+    max_gap = st.slider("底部最多间隔（交易日）", 10, 60, 40)
+    min_contraction = st.slider("右底缩量最低比例（%）", 0, 80, 10, 5)
+    breakout_multiple = st.slider("突破放量倍数（相对20日均量）", 1.0, 3.0, 1.5, 0.1)
+    market_filter = st.checkbox("启用大盘环境与相对强弱过滤", value=True)
     workers = st.select_slider("并发请求数", options=[1, 2, 3, 4, 5, 6], value=3)
     scan_limit = st.selectbox("扫描范围", ["全市场（耗时较长）", "先扫描前300只（测试）"], index=1)
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
-    # 使用 AKShare 的非东方财富股票列表接口，避免启动扫描时请求 push2 实时行情
     df = ak.stock_info_a_code_name()
-    code_col = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
-    name_col = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
-    if code_col is None or name_col is None:
+    cc = next((c for c in ["code", "代码", "证券代码"] if c in df.columns), None)
+    nc = next((c for c in ["name", "名称", "证券简称"] if c in df.columns), None)
+    if cc is None or nc is None:
         raise RuntimeError(f"股票列表字段无法识别：{list(df.columns)}")
-    out = df[[code_col, name_col]].copy()
+    out = df[[cc, nc]].copy()
     out.columns = ["代码", "名称"]
     out["代码"] = out["代码"].astype(str).str.zfill(6)
     out["名称"] = out["名称"].astype(str)
-    out = out[out["代码"].str.fullmatch(r"\d{6}")]
-    return out.dropna().drop_duplicates(subset=["代码"]).reset_index(drop=True)
+    out = out[out["代码"].str.fullmatch(r"\d{6}") & ~out["名称"].str.contains(r"ST|退", case=False, na=False)]
+    return out.drop_duplicates("代码").reset_index(drop=True)
 
 @st.cache_data(ttl=60, show_spinner=False)
 def get_tencent_quotes(codes):
-    """腾讯 qt.gtimg.cn 实时报价；分批请求，避免单次URL过长。"""
-    quotes = {}
-    session = requests.Session()
-    for start_idx in range(0, len(codes), 80):
-        batch = codes[start_idx:start_idx + 80]
-        symbols = [("sh" if code.startswith(("5", "6", "9")) else "sz") + code for code in batch]
+    quotes, session = {}, requests.Session()
+    for j in range(0, len(codes), 80):
+        batch = codes[j:j+80]
+        symbols = [("sh" if c.startswith(("5","6","9")) else "sz")+c for c in batch]
         try:
-            resp = session.get(
-                "https://qt.gtimg.cn/q=" + ",".join(symbols),
-                timeout=(5, 12),
-                headers={"Referer": "https://gu.qq.com/"}
-            )
-            resp.raise_for_status()
-            resp.encoding = "gbk"
-            for line in resp.text.splitlines():
+            r = session.get("https://qt.gtimg.cn/q="+",".join(symbols), timeout=(5,12),
+                            headers={"Referer":"https://gu.qq.com/"})
+            r.raise_for_status()
+            r.encoding = "gbk"
+            for line in r.text.splitlines():
                 m = re.search(r'v_(sh|sz)(\d{6})="([^"]*)"', line)
-                if not m:
-                    continue
-                fields = m.group(3).split("~")
-                if len(fields) < 5:
-                    continue
-                code = m.group(2)
-                name = fields[1]
-                price = pd.to_numeric(fields[3], errors="coerce")
-                prev_close = pd.to_numeric(fields[4], errors="coerce")
-                if pd.notna(price) and float(price) > 0:
-                    change_pct = ((float(price) / float(prev_close)) - 1) * 100 if pd.notna(prev_close) and float(prev_close) > 0 else None
-                    quotes[code] = {"name": name, "price": float(price), "change_pct": change_pct}
+                if not m: continue
+                p = m.group(3).split("~")
+                if len(p) < 5: continue
+                price, prev = pd.to_numeric(p[3], errors="coerce"), pd.to_numeric(p[4], errors="coerce")
+                if pd.notna(price) and price > 0:
+                    quotes[m.group(2)] = {"name":p[1], "price":float(price),
+                        "change_pct":((float(price)/float(prev))-1)*100 if pd.notna(prev) and prev>0 else None}
         except Exception:
-            # 腾讯实时报价不可用时，继续用日K最新收盘价，不中断扫描
             continue
     return quotes
 
-def find_local_lows(close):
-    lows = []
-    for i in range(2, len(close) - 2):
-        window = close.iloc[i-2:i+3]
-        if close.iloc[i] == window.min() and (close.iloc[i] < close.iloc[i-1] or close.iloc[i] < close.iloc[i+1]):
+def normalize_hist(raw):
+    aliases = {"日期":"date","date":"date","开盘":"open","open":"open","收盘":"close","close":"close",
+               "最高":"high","high":"high","最低":"low","low":"low","成交量":"volume","volume":"volume",
+               "成交额":"amount","amount":"amount"}
+    h = raw.rename(columns={c:aliases[c] for c in raw.columns if c in aliases}).copy()
+    need = ["date","open","close","high","low","volume"]
+    if not all(c in h.columns for c in need): return pd.DataFrame()
+    h["date"] = pd.to_datetime(h["date"], errors="coerce")
+    for c in need[1:]: h[c] = pd.to_numeric(h[c], errors="coerce")
+    if "amount" in h.columns: h["amount"] = pd.to_numeric(h["amount"], errors="coerce")
+    h = h.dropna(subset=need).sort_values("date").drop_duplicates("date").reset_index(drop=True)
+    return h
+
+def fetch_history(code, start, end):
+    symbol = ("sh" if code.startswith(("5","6","9")) else "sz")+code
+    for source in ("tx","sina"):
+        try:
+            if source == "tx":
+                raw = ak.stock_zh_a_hist_tx(symbol=symbol, start_date=start, end_date=end, adjust="")
+            else:
+                raw = ak.stock_zh_a_daily(symbol=symbol, start_date=start, end_date=end, adjust="")
+            if raw is not None and not raw.empty:
+                h = normalize_hist(raw)
+                if len(h) >= 30: return h
+        except Exception:
+            time.sleep(0.15)
+    return pd.DataFrame()
+
+def get_local_lows(series):
+    lows=[]
+    for i in range(2,len(series)-2):
+        w=series.iloc[i-2:i+3]
+        if series.iloc[i] == w.min() and (series.iloc[i] < series.iloc[i-1] or series.iloc[i] < series.iloc[i+1]):
             lows.append(i)
     return lows
 
-def analyze_one(code, name, cfg, quote=None):
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_index_state(start, end):
+    # 上证指数日线；优先腾讯，失败则用新浪
+    h=pd.DataFrame()
+    for src in ("tx","sina"):
+        try:
+            raw = ak.stock_zh_index_daily_tx(symbol="sh000001") if src=="tx" else ak.stock_zh_index_daily(symbol="sh000001")
+            if raw is not None and not raw.empty:
+                h=normalize_hist(raw)
+                h=h[h["date"]>=pd.to_datetime(start)]
+                if len(h)>30: break
+        except Exception: pass
+    if h.empty: return {"state":"指数数据不可用","above_cost":None,"return20":None,"hist":h}
+    # 指数成本线同样使用累计成交额/成交量近似值
+    cost = (h["amount"].sum()/h["volume"].sum()) if "amount" in h and h["volume"].sum()>0 else float("nan")
+    last=float(h.iloc[-1]["close"])
+    ret=(last/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
+    return {"state":"站上成本线" if pd.notna(cost) and last>cost else "成本线下方/数据不足",
+            "above_cost":bool(last>cost) if pd.notna(cost) else None,"cost":cost,"last":last,
+            "return20":ret,"hist":h}
+
+def calc_cost_line(hist):
+    # 同一历史源的累计成交额/累计成交量；若缺少成交额则无法计算
+    if "amount" not in hist.columns or hist["volume"].sum()<=0 or hist["amount"].isna().all():
+        return float("nan")
+    v=hist["volume"].clip(lower=0)
+    a=hist["amount"].clip(lower=0)
+    return float(a.sum()/v.sum()) if v.sum()>0 else float("nan")
+
+def detect_patterns(h, cfg):
+    lows=get_local_lows(h["low"])
+    found=[]
+    # W底 / 多重底：选取相邻的2-4个显著低点
+    for n in (2,3,4):
+        for s in range(max(0,len(lows)-12),len(lows)-n+1):
+            pts=lows[s:s+n]
+            if pts[-1]-pts[0] > cfg["lookback"]-5: continue
+            prices=[float(h.loc[i,"low"]) for i in pts]
+            if max(prices)/min(prices)-1 > cfg["tol"]/100: continue
+            if any(pts[k+1]-pts[k] < cfg["min_gap"] or pts[k+1]-pts[k] > cfg["max_gap"] for k in range(n-1)): continue
+            # 右侧底部不得明显低于前底；优先右底略高
+            if prices[-1] < min(prices[:-1])*0.985: continue
+            neck_slice=h.iloc[pts[0]+1:pts[-1]]
+            if neck_slice.empty: continue
+            neck_idx=int(neck_slice["high"].idxmax())
+            neck=float(h.loc[neck_idx,"high"])
+            if neck <= max(prices)*1.025: continue
+            vols=[float(h.loc[i,"volume"]) for i in pts]
+            contraction=(1-vols[-1]/max(vols[0],1))*100
+            if n==2 and contraction < cfg["min_contraction"]: continue
+            found.append({"形态类型":"W底" if n==2 else f"{n}重底","points":pts,
+                          "neck":neck,"neck_idx":neck_idx,"low_price":min(prices),
+                          "contraction":contraction,"left_vol":vols[0],"right_vol":vols[-1]})
+    # 头肩底：左肩、头、右肩，头最低，两肩相近
+    for j in range(len(lows)-2):
+        a,b,c=lows[j:j+3]
+        if c-a>cfg["lookback"]-5 or b-a<cfg["min_gap"] or c-b<cfg["min_gap"]: continue
+        lp,hp,rp=[float(h.loc[x,"low"]) for x in (a,b,c)]
+        if hp>=min(lp,rp)*0.97 or abs(lp-rp)/max(lp,rp)>max(cfg["tol"]/100,0.06): continue
+        left_peak=h.iloc[a+1:b]["high"]
+        right_peak=h.iloc[b+1:c]["high"]
+        if left_peak.empty or right_peak.empty: continue
+        neck=(float(left_peak.max())+float(right_peak.max()))/2
+        if neck<=max(lp,rp)*1.025: continue
+        found.append({"形态类型":"头肩底","points":[a,b,c],"neck":neck,
+                      "neck_idx":int(b+1+right_peak.argmax()),"low_price":hp,
+                      "contraction":(1-float(h.loc[c,"volume"])/max(float(h.loc[a,"volume"]),1))*100,
+                      "left_vol":float(h.loc[a,"volume"]),"right_vol":float(h.loc[c,"volume"])})
+    return found
+
+def analyze_one(code,name,cfg,quote=None):
     try:
-        # 腾讯日K优先，新浪日K备用；扫描过程不再调用东方财富 push2/push2his
-        market_code = ("sh" if code.startswith(("5", "6", "9")) else "sz") + code
-        hist = None
-        last_error = None
-        for source in ("tx", "sina"):
-            try:
-                if source == "tx":
-                    candidate = ak.stock_zh_a_hist_tx(symbol=market_code, start_date=cfg["start"], end_date=cfg["end"], adjust="qfq")
-                else:
-                    candidate = ak.stock_zh_a_daily(symbol=market_code, start_date=cfg["start"], end_date=cfg["end"], adjust="qfq")
-                if candidate is not None and not candidate.empty:
-                    hist = candidate.copy()
-                    break
-            except Exception as exc:
-                last_error = exc
-                time.sleep(0.25)
-        if hist is None or hist.empty or len(hist) < 20:
-            return None
-        # 兼容腾讯/新浪接口不同字段命名
-        aliases = {
-            "日期":"date", "date":"date", "开盘":"open", "open":"open",
-            "收盘":"close", "close":"close", "最高":"high", "high":"high",
-            "最低":"low", "low":"low", "成交量":"volume", "volume":"volume",
-            "成交额":"amount", "amount":"amount"
-        }
-        hist = hist.rename(columns={c: aliases[c] for c in hist.columns if c in aliases})
-        needed = ["date", "open", "close", "high", "low", "volume"]
-        if not all(c in hist.columns for c in needed):
-            return None
-        hist["date"] = pd.to_datetime(hist["date"])
-        for c in ["open", "close", "high", "low", "volume"]:
-            hist[c] = pd.to_numeric(hist[c], errors="coerce")
-        hist = hist.dropna(subset=needed).tail(cfg["lookback"]).reset_index(drop=True)
-        if len(hist) < 20:
-            return None
-        lows = find_local_lows(hist["low"])
-        candidates = []
-        for a in range(len(lows)):
-            for b in range(a + 1, len(lows)):
-                li, ri = lows[a], lows[b]
-                gap = ri - li
-                if gap < cfg["min_gap"] or gap > cfg["max_gap"]:
-                    continue
-                left_price = float(hist.loc[li, "low"])
-                right_price = float(hist.loc[ri, "low"])
-                price_diff = abs(left_price - right_price) / max(left_price, right_price) * 100
-                if price_diff > cfg["tol"]:
-                    continue
-                between = hist.iloc[li+1:ri]
-                if between.empty:
-                    continue
-                neck_idx = int(between["high"].idxmax())
-                neck = float(hist.loc[neck_idx, "high"])
-                if neck <= max(left_price, right_price) * 1.025:
-                    continue
-                left_vol = float(hist.loc[li, "volume"])
-                right_vol = float(hist.loc[ri, "volume"])
-                if left_vol <= 0 or right_vol <= 0 or right_vol >= left_vol:
-                    continue
-                contraction = (1 - right_vol / left_vol) * 100
-                if contraction < cfg["min_contraction"]:
-                    continue
-                last = hist.iloc[-1]
-                last_close = float(last["close"])
-                current_price = quote.get("price", last_close) if quote else last_close
-                change_pct = quote.get("change_pct") if quote else None
-                dist_neck = (neck - last_close) / neck * 100
-                if last_close >= neck:
-                    level = "三级：放量突破确认"
-                elif dist_neck <= 3:
-                    level = "二级：接近颈线"
-                else:
-                    level = "一级：W底初步形成"
-                candidates.append({
-                    "代码": code, "名称": name, "当前价": current_price,
-                    "涨跌幅%": round(change_pct, 2) if change_pct is not None else None,
-                    "现价来源": "腾讯实时" if quote else "日K收盘价",
-                    "左底日期": hist.loc[li, "date"].strftime("%Y-%m-%d"),
-                    "左底价": left_price, "左底成交量": left_vol,
-                    "右底日期": hist.loc[ri, "date"].strftime("%Y-%m-%d"),
-                    "右底价": right_price, "右底成交量": right_vol,
-                    "两底价差%": round(price_diff, 2),
-                    "缩量比例%": round(contraction, 1),
-                    "颈线": neck, "距颈线%": round(dist_neck, 2),
-                    "信号级别": level, "_hist": hist
-                })
-        if not candidates:
-            return None
-        return sorted(candidates, key=lambda x: (x["信号级别"], -x["缩量比例%"]))[0]
+        hist=fetch_history(code,cfg["start"],cfg["end"])
+        if hist.empty or len(hist)<40: return None
+        cost=calc_cost_line(hist)
+        h=hist.tail(cfg["lookback"]).reset_index(drop=True)
+        if len(h)<30: return None
+        patterns=detect_patterns(h,cfg)
+        if not patterns: return None
+        p=patterns[-1]
+        last=h.iloc[-1]
+        close=float(last["close"])
+        avg20=float(h["volume"].tail(20).mean())
+        vol_ratio=float(last["volume"])/avg20 if avg20>0 else 0
+        # 反弹放量/回调缩量代理：上涨日均量与下跌日均量比值
+        delta=h["close"].diff()
+        upv=float(h.loc[delta>0,"volume"].tail(20).mean()) if (delta>0).any() else 0
+        downv=float(h.loc[delta<0,"volume"].tail(20).mean()) if (delta<0).any() else 0
+        flow_ratio=upv/downv if downv>0 else 0
+        above_cost=pd.notna(cost) and close>cost
+        dist=(p["neck"]-close)/p["neck"]*100
+        breakout=close>p["neck"] and vol_ratio>=cfg["breakout_multiple"]
+        false_break=close<p["neck"] and float(last["high"])>p["neck"]*1.01 and (float(last["high"])-close)/max(float(last["high"]),0.01)>0.025
+        # 回踩：最近5日触及颈线附近，收盘仍守住且量低于20日均量
+        recent=h.tail(5)
+        pullback=bool((recent["low"]<=p["neck"]*1.015).any() and close>=p["neck"]*0.985 and vol_ratio<1.0)
+        if false_break: state="假突破风险"
+        elif breakout: state="放量收盘突破"
+        elif pullback: state="突破后缩量回踩确认"
+        elif close>=p["neck"]: state="颈线上方待量能确认"
+        elif dist<=3: state="接近颈线"
+        else: state="底部构筑中"
+        price=quote.get("price",close) if quote else close
+        change=quote.get("change_pct") if quote else None
+        # 综合技术评分，不代表主力资金净流入
+        score=0
+        score+=20 if p["contraction"]>=cfg["min_contraction"] else 10
+        score+=25 if breakout else (20 if pullback else 8 if close>=p["neck"] else 0)
+        score+=15 if above_cost else 0
+        score+=15 if flow_ratio>=1.15 else (8 if flow_ratio>=1 else 0)
+        score+=15 if (cfg["market"]["above_cost"] is True or (cfg["market"]["return20"] or 0)>0) else 5
+        score+=10 if (cfg["market"]["return20"] is not None and (change or 0)>cfg["market"]["return20"]) else 0
+        if false_break: score-=25
+        grade="S" if score>=85 and state=="突破后缩量回踩确认" else "A" if score>=75 else "B" if score>=55 else "C"
+        if false_break: grade="排除"
+        return {"代码":code,"名称":name,"形态类型":p["形态类型"],"当前价":round(price,2),
+            "涨跌幅%":round(change,2) if change is not None else None,
+            "关键低点":round(p["low_price"],2),"颈线":round(p["neck"],2),
+            "缩量比例%":round(p["contraction"],1),"反弹/回调量比":round(flow_ratio,2),
+            "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
+            "高于成本线":above_cost,"相对大盘强弱":round(change-cfg["market"]["return20"],2) if change is not None and cfg["market"]["return20"] is not None else None,
+            "形态状态":state,"评分":score,"评级":grade,"_hist":h,
+            "_points":p["points"],"_market":cfg["market"]}
     except Exception:
         return None
 
 def draw_chart(item):
-    h = item["_hist"]
-    fig = go.Figure(data=[go.Candlestick(
-        x=h["date"], open=h["open"], high=h["high"], low=h["low"], close=h["close"],
-        name="日K"
-    )])
-    for label, date_key, price_key in [
-        ("左底", "左底日期", "左底价"), ("右底", "右底日期", "右底价")
-    ]:
-        fig.add_trace(go.Scatter(
-            x=[pd.to_datetime(item[date_key])], y=[item[price_key]],
-            mode="markers+text", text=[label], textposition="bottom center",
-            marker=dict(size=11, symbol="triangle-up"), name=label
-        ))
-    fig.add_hline(y=item["颈线"], line_dash="dash", annotation_text=f"颈线 {item['颈线']:.2f}")
-    fig.update_layout(height=520, xaxis_rangeslider_visible=False, margin=dict(l=20,r=20,t=35,b=20))
+    h=item["_hist"]
+    fig=go.Figure(data=[go.Candlestick(x=h["date"],open=h["open"],high=h["high"],low=h["low"],close=h["close"],name="日K")])
+    pts=item["_points"]
+    fig.add_trace(go.Scatter(x=h.loc[pts,"date"],y=h.loc[pts,"low"],mode="markers+text",
+        text=[f"底{i+1}" for i in range(len(pts))],textposition="bottom center",
+        marker=dict(size=11,symbol="triangle-up"),name="底部"))
+    neck=float(item["颈线"])
+    fig.add_hline(y=neck,line_dash="dash",annotation_text=f"颈线 {neck:.2f}")
+    cost=item["无穷成本线(近似)"]
+    if cost is not None: fig.add_hline(y=cost,line_dash="dot",annotation_text=f"成本线近似 {cost:.2f}")
+    fig.update_layout(height=540,xaxis_rangeslider_visible=False,margin=dict(l=20,r=20,t=35,b=20))
     return fig
 
 if run_scan:
     try:
-        stocks = get_stock_list()
-        if scan_limit.startswith("先扫描"):
-            stocks = stocks.head(300)
-        today = datetime.now().strftime("%Y%m%d")
-        start = (pd.Timestamp.today() - pd.Timedelta(days=220)).strftime("%Y%m%d")
-        cfg = {"lookback": lookback, "tol": bottom_tolerance, "min_gap": min_gap,
-               "max_gap": max_gap, "min_contraction": min_contraction, "start": start, "end": today}
-        results = []
-        progress = st.progress(0)
-        status = st.empty()
-        rows = list(stocks.itertuples(index=False, name=None))
-        quote_map = get_tencent_quotes([str(code) for code, _ in rows])
+        stocks=get_stock_list()
+        if scan_limit.startswith("先扫描"): stocks=stocks.head(300)
+        today=datetime.now().strftime("%Y%m%d")
+        # 拉取尽可能长的历史区间用于累计成本线；形态计算只使用最近lookback根K线
+        start="20000101"
+        market=get_index_state(start,today)
+        cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
+             "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
+             "start":start,"end":today,"market":market}
+        st.subheader("市场环境")
+        m1,m2,m3=st.columns(3)
+        m1.metric("上证指数状态",market["state"])
+        m2.metric("指数20日涨跌幅",f'{market["return20"]:.2f}%' if market["return20"] is not None else "暂无")
+        m3.metric("指数近似成本线",f'{market["cost"]:.2f}' if market.get("cost") is not None and pd.notna(market["cost"]) else "暂无")
+        if market["above_cost"] is not True:
+            st.warning("指数尚未确认站上近似成本线：按弱势/反弹环境处理，降低候选评级，不将反弹直接视为反转。")
+        rows=list(stocks.itertuples(index=False,name=None))
+        quote_map=get_tencent_quotes([str(c) for c,n in rows])
+        results=[]
+        progress=st.progress(0); status=st.empty()
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(analyze_one, str(code), str(name), cfg, quote_map.get(str(code))): i for i, (code, name) in enumerate(rows)}
-            for done, future in enumerate(as_completed(futures), 1):
-                result = future.result()
-                if result:
-                    results.append(result)
-                if done % 10 == 0 or done == len(rows):
-                    progress.progress(done / len(rows))
-                    status.write(f"已检查 {done}/{len(rows)} 只，发现 {len(results)} 只候选股票")
-        st.session_state["wbottom_results"] = results
-        st.success(f"扫描完成：发现 {len(results)} 只符合条件的候选股票。")
+            futures=[pool.submit(analyze_one,str(c),str(n),cfg,quote_map.get(str(c))) for c,n in rows]
+            for done,f in enumerate(as_completed(futures),1):
+                r=f.result()
+                if r: results.append(r)
+                if done%10==0 or done==len(futures):
+                    progress.progress(done/len(futures)); status.write(f"已检查 {done}/{len(futures)} 只，发现 {len(results)} 只候选")
+        if market_filter and market["return20"] is not None:
+            # 过滤明显弱于大盘且成本线下方的弱势股；保留低位候选，不因指数未反转而清零
+            results=[r for r in results if not (r["相对大盘强弱"] is not None and r["相对大盘强弱"] < -8 and not r["高于成本线"])]
+        st.session_state["wbottom_results"]=results
+        st.session_state["market_state"]={k:v for k,v in market.items() if k!="hist"}
+        st.success(f"扫描完成：发现 {len(results)} 只候选股票。")
     except Exception as exc:
         st.error(f"扫描启动失败：{type(exc).__name__}: {exc}")
 
-results = st.session_state.get("wbottom_results", [])
+results=st.session_state.get("wbottom_results",[])
 if results:
-    st.subheader(f"筛选结果（{len(results)} 只）")
-    display = pd.DataFrame([{k:v for k,v in r.items() if k != "_hist"} for r in results])
-    order = {"三级：放量突破确认": 0, "二级：接近颈线": 1, "一级：W底初步形成": 2}
-    display["_order"] = display["信号级别"].map(order)
-    display = display.sort_values(["_order", "缩量比例%"], ascending=[True, False]).drop(columns="_order")
-    st.dataframe(display, use_container_width=True, hide_index=True)
-    st.download_button("⬇️ 导出 Excel（CSV格式）", display.to_csv(index=False, encoding="utf-8-sig"),
-                       file_name=f"W底缩量筛选_{datetime.now():%Y%m%d}.csv", mime="text/csv")
-    choices = [f'{r["代码"]} {r["名称"]}｜{r["信号级别"]}' for r in results]
-    selected = st.selectbox("查看个股K线及双底标注", choices)
-    idx = choices.index(selected)
-    st.plotly_chart(draw_chart(results[idx]), use_container_width=True)
+    st.subheader(f"筛选结果（{len(results)}只）")
+    display=pd.DataFrame([{k:v for k,v in r.items() if not k.startswith("_")} for r in results])
+    grade_order={"S":0,"A":1,"B":2,"C":3,"排除":4}
+    display["_rank"]=display["评级"].map(grade_order)
+    display=display.sort_values(["_rank","评分"],ascending=[True,False]).drop(columns="_rank")
+    st.dataframe(display,use_container_width=True,hide_index=True)
+    st.download_button("⬇️ 导出 CSV",display.to_csv(index=False,encoding="utf-8-sig"),
+        file_name=f"底部形态筛选_{datetime.now():%Y%m%d}.csv",mime="text/csv")
+    choices=[f'{r["代码"]} {r["名称"]}｜{r["形态类型"]}｜{r["评级"]}' for r in results]
+    selected=st.selectbox("查看个股K线及形态标注",choices)
+    item=results[choices.index(selected)]
+    st.plotly_chart(draw_chart(item),use_container_width=True)
 else:
     st.caption("尚无扫描结果。点击左侧“开始扫描”后显示候选股票及K线标注。")
 
 st.divider()
-st.caption("说明：本工具用于技术形态筛选，不构成投资建议。W底识别属于规则化近似判断，需结合成交量、趋势和基本面人工复核。")
+st.caption("风险说明：形态和量价评分是规则化筛选，不保证收益。成交量比值仅为资金行为代理，不等于主力净流入。无穷成本线为累计成交额/累计成交量近似值，受历史数据完整性和单位影响。指数成本线仅在数据源提供成交额时计算。请人工核验数据与形态。")
