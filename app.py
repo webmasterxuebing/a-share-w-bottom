@@ -242,7 +242,9 @@ def calc_cost_line(hist):
     return float((typical_price * h["volume"]).sum() / total_volume)
 
 def _prior_decline(h, left):
-    prior = h.iloc[max(0,left-60):left+1]
+    # 不足完整60个交易日历史时不认定前置趋势跌幅，避免短区间夸大跌幅
+    if left < 60: return None
+    prior = h.iloc[left-60:left+1]
     if prior.empty: return None
     low = float(h.loc[left,"low"])
     return (float(prior["high"].max())/low-1)*100 if low>0 else None
@@ -375,6 +377,22 @@ def analyze_one(code,name,cfg,quote=None):
         cost=calc_cost_line(hist)
         h=hist.tail(cfg["lookback"]).reset_index(drop=True)
         if len(h)<35: return None
+        # 通用风险排除：近10日单日跌幅超过7%且放量2倍；近20日创历史新低且无企稳
+        recent10=hist.tail(10).reset_index(drop=True)
+        if len(recent10)>=2:
+            chg=recent10["close"].pct_change()
+            v20=hist["volume"].rolling(20).mean().tail(10).reset_index(drop=True)
+            if any((pd.notna(chg.iloc[i]) and chg.iloc[i] < -0.07 and pd.notna(v20.iloc[i])
+                    and float(recent10.iloc[i]["volume"]) > float(v20.iloc[i])*2)
+                   for i in range(1,len(recent10))):
+                return None
+        recent20=hist.tail(20)
+        prior_hist=hist.iloc[:-20]
+        if len(prior_hist)>=60 and float(recent20["low"].min()) <= float(prior_hist["low"].min()):
+            stable=bool(float(hist.iloc[-1]["close"]) >= float(hist.iloc[-2]["close"])
+                        and float(hist.iloc[-1]["close"]) >= float(hist.iloc[-1]["low"])*1.01)
+            if not stable:
+                return None
         patterns=detect_patterns(h,cfg)
         if not patterns: return None
         p=max(patterns,key=lambda x:(x.get("breakout_idx") is not None,x["points"][-1]))
