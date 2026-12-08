@@ -321,7 +321,7 @@ def detect_patterns(h,cfg):
                 "neck_idx":neck_idx,"low_price":min(lp,rp),"contraction":(1-rv/max(lv,1))*100,
                 "left_vol":lv,"right_vol":rv,"prior_drop":drop,"rebound_pct":rebound,
                 "right_pullback_vol_ratio":pull_ratio,"breakout_idx":bi,"confirmed":confirmed,
-                "trend_bottom":True,"pattern_start":left,"right_bottom":right})
+                "trend_bottom":True,"pattern_start":int(h.iloc[left-60:left+1]["high"].idxmax()),"right_bottom":right})
             break
 
     # B类：多重底至少3个有效低点、60日前置跌幅>=15%、低点差<=4%、周期>=30日
@@ -346,7 +346,7 @@ def detect_patterns(h,cfg):
                 "left_vol":vols[0],"right_vol":vols[-1],"prior_drop":drop,
                 "rebound_pct":(neck/min(prices)-1)*100,"right_pullback_vol_ratio":None,
                 "breakout_idx":bi,"confirmed":confirmed,"trend_bottom":True,
-                "pattern_start":pts[0],"right_bottom":pts[-1]})
+                "pattern_start":int(h.iloc[pts[0]-60:pts[0]+1]["high"].idxmax()),"right_bottom":pts[-1]})
 
     # C类：头肩底前置60日跌幅>=20%，头部低于双肩至少5%
     for j in range(len(lows)-2):
@@ -367,7 +367,7 @@ def detect_patterns(h,cfg):
             "left_vol":float(h.loc[a,"volume"]),"right_vol":float(h.loc[c,"volume"]),
             "prior_drop":drop,"rebound_pct":(neck/hp-1)*100,"right_pullback_vol_ratio":None,
             "breakout_idx":bi,"confirmed":confirmed,"trend_bottom":True,
-            "pattern_start":a,"right_bottom":c})
+            "pattern_start":int(h.iloc[a-60:a+1]["high"].idxmax()),"right_bottom":c})
     return found
 
 def analyze_one(code,name,cfg,quote=None):
@@ -476,9 +476,14 @@ def draw_chart(item):
     right=item.get("_right_bottom")
     if start is not None and right is not None and start<right:
         fig.add_vrect(x0=h.loc[start,"date"],x1=h.loc[right,"date"],
-            fillcolor="rgba(90,130,180,0.10)",line_width=0,annotation_text="下降趋势后筑底")
-        fig.add_trace(go.Scatter(x=h.loc[start:right,"date"],y=h.loc[start:right,"low"],
-            mode="lines",line=dict(color="#778899",dash="dot"),name="下跌/筑底区间"))
+            fillcolor="rgba(90,130,180,0.10)",line_width=0,annotation_text="前置下跌+筑底区间")
+        peak_idx=int(h.loc[start:right,"high"].idxmax())
+        fig.add_trace(go.Scatter(x=[h.loc[peak_idx,"date"],h.loc[pts[0],"date"]],
+            y=[h.loc[peak_idx,"high"],h.loc[pts[0],"low"]],mode="lines+markers",
+            line=dict(color="#778899",dash="dot"),name="前置下跌段"))
+        fig.add_trace(go.Scatter(x=[h.loc[start,"date"]],y=[h.loc[start,"high"]],
+            mode="markers+text",text=["前高"],textposition="top center",
+            marker=dict(size=9,symbol="circle"),name="前置阶段高点"))
     fig.add_trace(go.Scatter(x=h.loc[pts,"date"],y=h.loc[pts,"low"],mode="markers+text",
         text=[f"底{i+1}" for i in range(len(pts))],textposition="bottom center",
         marker=dict(size=11,symbol="triangle-up"),name="底部点位"))
