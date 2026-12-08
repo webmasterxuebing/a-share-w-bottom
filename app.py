@@ -146,26 +146,57 @@ def get_local_lows(series):
             lows.append(i)
     return lows
 
+def normalize_index_hist(raw):
+    """指数行情字段单独归一化：指数接口可能没有个股式成交量字段。"""
+    aliases = {"日期":"date","date":"date","开盘":"open","open":"open","收盘":"close","close":"close",
+               "最高":"high","high":"high","最低":"low","low":"low","成交量":"volume","volume":"volume",
+               "成交额":"amount","amount":"amount"}
+    h = raw.rename(columns={c: aliases[c] for c in raw.columns if c in aliases}).copy()
+    required = ["date", "open", "close", "high", "low"]
+    if not all(c in h.columns for c in required):
+        return pd.DataFrame()
+    h["date"] = pd.to_datetime(h["date"], errors="coerce")
+    for c in ["open", "close", "high", "low"]:
+        h[c] = pd.to_numeric(h[c], errors="coerce")
+    if "volume" in h.columns:
+        h["volume"] = pd.to_numeric(h["volume"], errors="coerce")
+    elif "amount" in h.columns:
+        # 指数缺少成交量时，用市场成交额作为活跃度权重
+        h["volume"] = pd.to_numeric(h["amount"], errors="coerce")
+    else:
+        # 没有任何成交权重字段时，退化为每日等权典型价
+        h["volume"] = 1.0
+    h = h.dropna(subset=required + ["volume"])
+    h = h[(h["volume"] > 0) & (h["close"] > 0)].sort_values("date")
+    return h.drop_duplicates("date").reset_index(drop=True)
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_index_state(start, end):
-    # 上证指数日线；优先腾讯，失败则用新浪
-    h=pd.DataFrame()
-    for src in ("tx","sina"):
+    # 指数接口字段与个股不同，独立归一化；优先腾讯，失败回退新浪
+    h = pd.DataFrame()
+    errors = []
+    for src in ("tx", "sina"):
         try:
-            raw = ak.stock_zh_index_daily_tx(symbol="sh000001") if src=="tx" else ak.stock_zh_index_daily(symbol="sh000001")
+            raw = (ak.stock_zh_index_daily_tx(symbol="sh000001") if src == "tx"
+                   else ak.stock_zh_index_daily(symbol="sh000001"))
             if raw is not None and not raw.empty:
-                h=normalize_hist(raw)
-                h=h[h["date"]>=pd.to_datetime(start)]
-                if len(h)>30: break
-        except Exception: pass
-    if h.empty: return {"state":"指数数据不可用","above_cost":None,"return20":None,"hist":h}
-    # 指数成本线使用日K典型价按成交量加权，避免依赖成交额字段及单位
+                candidate = normalize_index_hist(raw)
+                candidate = candidate[candidate["date"] >= pd.to_datetime(start)]
+                if len(candidate) > len(h):
+                    h = candidate
+                if len(h) > 30:
+                    break
+        except Exception as exc:
+            errors.append(f"{src}: {type(exc).__name__}: {exc}")
+    if h.empty:
+        return {"state": "指数数据不可用", "above_cost": None, "return20": None,
+                "cost": float("nan"), "hist": h, "error": "；".join(errors)}
     cost = calc_cost_line(h)
-    last=float(h.iloc[-1]["close"])
-    ret=(last/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
-    return {"state":"站上成本线" if pd.notna(cost) and last>cost else "成本线下方/数据不足",
-            "above_cost":bool(last>cost) if pd.notna(cost) else None,"cost":cost,"last":last,
-            "return20":ret,"hist":h}
+    last = float(h.iloc[-1]["close"])
+    ret = (last / float(h.iloc[-21]["close"]) - 1) * 100 if len(h) > 21 else None
+    state = "站上近似成本线" if pd.notna(cost) and last > cost else "成本线下方/数据不足"
+    return {"state": state, "above_cost": bool(last > cost) if pd.notna(cost) else None,
+            "cost": cost, "last": last, "return20": ret, "hist": h, "error": "；".join(errors)}
 
 def calc_cost_line(hist):
     """以每日典型价=(最高+最低+收盘)/3，按成交量累计加权估算上市以来平均成本。
