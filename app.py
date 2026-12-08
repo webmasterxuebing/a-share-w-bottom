@@ -481,7 +481,7 @@ def draw_chart(item):
         fig.add_trace(go.Scatter(x=[h.loc[peak_idx,"date"],h.loc[pts[0],"date"]],
             y=[h.loc[peak_idx,"high"],h.loc[pts[0],"low"]],mode="lines+markers",
             line=dict(color="#778899",dash="dot"),name="前置下跌段"))
-        fig.add_trace(go.Scatter(x=[h.loc[start,"date"]],y=[h.loc[start,"high"]],
+        fig.add_trace(go.Scatter(x=[h.loc[peak_idx,"date"]],y=[h.loc[peak_idx,"high"]],
             mode="markers+text",text=["前高"],textposition="top center",
             marker=dict(size=9,symbol="circle"),name="前置阶段高点"))
     fig.add_trace(go.Scatter(x=h.loc[pts,"date"],y=h.loc[pts,"low"],mode="markers+text",
