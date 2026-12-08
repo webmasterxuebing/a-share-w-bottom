@@ -12,7 +12,7 @@ import streamlit as st
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
 st.title("📈 A股低位底部形态选股雷达 V2.0")
 st.caption("W底 / 多重底 / 头肩底 · 量价确认 · 无穷成本均线近似参考 · 大盘环境过滤")
-st.info("无穷成本线采用近似算法：上市以来累计成交额 ÷ 累计成交量。不同数据源单位可能不同，程序统一用同一历史源计算；该值不是所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
+st.info("无穷成本线采用近似算法：上市以来累计成交额 ÷ 累计成交量（腾讯历史成交量按手换算为股）。仅在历史源同时提供可靠成交额与成交量时计算；该值不是所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
 with st.sidebar:
     st.header("扫描参数")
@@ -128,7 +128,7 @@ def calc_cost_line(hist):
         return float("nan")
     v=hist["volume"].clip(lower=0)
     a=hist["amount"].clip(lower=0)
-    return float(a.sum()/v.sum()) if v.sum()>0 else float("nan")
+    return float(a.sum()/(v.sum()*100)) if v.sum()>0 else float("nan")
 
 def detect_patterns(h, cfg):
     lows=get_local_lows(h["low"])
@@ -205,6 +205,8 @@ def analyze_one(code,name,cfg,quote=None):
         else: state="底部构筑中"
         price=quote.get("price",close) if quote else close
         change=quote.get("change_pct") if quote else None
+        stock_return20=(close/float(h.iloc[-21]["close"])-1)*100 if len(h)>21 else None
+        relative_strength=(stock_return20-cfg["market"]["return20"]) if stock_return20 is not None and cfg["market"]["return20"] is not None else None
         # 综合技术评分，不代表主力资金净流入
         score=0
         score+=20 if p["contraction"]>=cfg["min_contraction"] else 10
@@ -212,7 +214,7 @@ def analyze_one(code,name,cfg,quote=None):
         score+=15 if above_cost else 0
         score+=15 if flow_ratio>=1.15 else (8 if flow_ratio>=1 else 0)
         score+=15 if (cfg["market"]["above_cost"] is True or (cfg["market"]["return20"] or 0)>0) else 5
-        score+=10 if (cfg["market"]["return20"] is not None and (change or 0)>cfg["market"]["return20"]) else 0
+        score+=10 if (relative_strength is not None and relative_strength>0) else 0
         if false_break: score-=25
         grade="S" if score>=85 and state=="突破后缩量回踩确认" else "A" if score>=75 else "B" if score>=55 else "C"
         if false_break: grade="排除"
@@ -221,7 +223,7 @@ def analyze_one(code,name,cfg,quote=None):
             "关键低点":round(p["low_price"],2),"颈线":round(p["neck"],2),
             "缩量比例%":round(p["contraction"],1),"反弹/回调量比":round(flow_ratio,2),
             "突破量倍数":round(vol_ratio,2),"无穷成本线(近似)":round(cost,2) if pd.notna(cost) else None,
-            "高于成本线":above_cost,"相对大盘强弱":round(change-cfg["market"]["return20"],2) if change is not None and cfg["market"]["return20"] is not None else None,
+            "高于成本线":above_cost,"个股20日涨跌幅%":round(stock_return20,2) if stock_return20 is not None else None,\n            "相对大盘强弱":round(relative_strength,2) if relative_strength is not None else None,
             "形态状态":state,"评分":score,"评级":grade,"_hist":h,
             "_points":p["points"],"_market":cfg["market"]}
     except Exception:
