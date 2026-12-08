@@ -356,7 +356,7 @@ def analyze_one(code,name,cfg,quote=None):
         flow_ratio=upv/downv if downv>0 else 0
         above_cost=pd.notna(cost) and close>cost
         dist=(p["neck"]-close)/p["neck"]*100
-        breakout=close>p["neck"] and vol_ratio>=cfg["breakout_multiple"]
+        breakout=(p.get("breakout_idx") is not None) or (close>p["neck"] and vol_ratio>=cfg["breakout_multiple"])
         false_break=close<p["neck"] and float(last["high"])>p["neck"]*1.01 and (float(last["high"])-close)/max(float(last["high"]),0.01)>0.025
         # 回踩：最近5日触及颈线附近，收盘仍守住且量低于20日均量
         recent=h.tail(5)
@@ -383,7 +383,7 @@ def analyze_one(code,name,cfg,quote=None):
         score+=10 if (relative_strength is not None and relative_strength>0) else 0
         score+=5 if weekly_bull else 0
         if false_break: score-=25
-        grade="S" if score>=85 and state=="突破后缩量回踩确认" else "A" if score>=75 else "B" if score>=55 else "C"
+        grade="S" if score>=85 and state in ("突破后缩量回踩确认","标准W底有效突破确认") else "A" if score>=75 else "B" if score>=55 else "C"
         if false_break: grade="排除"
         return {"代码":code,"名称":name,"形态类型":p["形态类型"],"当前价":round(price,2),
             "涨跌幅%":round(change,2) if change is not None else None,
