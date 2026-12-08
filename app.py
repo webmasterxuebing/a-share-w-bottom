@@ -213,13 +213,16 @@ def get_index_state(start, end):
     rising3 = bool(len(h)>=4 and all(float(h.iloc[-i]["close"])>float(h.iloc[-i-1]["close"]) for i in (1,2,3)))
     vol = h["volume"].astype(float)
     vol_expand = bool(len(vol)>=21 and vol.tail(3).mean()>vol.tail(20).mean())
+    low60=float(h.tail(60)["low"].min()) if len(h)>=1 else last
+    rebound60=(last/low60-1)*100 if low60>0 else None
     if above and rising3 and vol_expand: state="反转"
     elif pd.notna(cost) and abs(last/cost-1)<=0.03: state="震荡"
-    elif not above and ret is not None and ret<10: state="反弹"
+    elif not above and rebound60 is not None and rebound60<10: state="反弹"
     elif above: state="趋势偏强"
     else: state="弱势环境"
     return {"state":state,"above_cost":above,"cost":cost,"last":last,"return20":ret,
-            "rising3":rising3,"volume_expand":vol_expand,"hist":h,"error":"；".join(errors)}
+            "rebound60":rebound60,"rising3":rising3,"volume_expand":vol_expand,
+            "hist":h,"error":"；".join(errors)}
 
 def calc_cost_line(hist):
     """以每日典型价=(最高+最低+收盘)/3，按成交量累计加权估算上市以来平均成本。
