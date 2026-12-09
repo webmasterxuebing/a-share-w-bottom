@@ -11,9 +11,8 @@ import streamlit as st
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def get_industry_names():
-    """东方财富行业列表失败时自动回退同花顺。"""
+    """行业名称使用同花顺接口，避开东方财富 Push2 限流。"""
     sources = [
-        ("东方财富", getattr(ak, "stock_board_industry_name_em", None)),
         ("同花顺", getattr(ak, "stock_board_industry_name_ths", None)),
     ]
     for source_name, loader in sources:
@@ -35,10 +34,9 @@ def get_industry_names():
 
 
 def load_industry_constituents(industry):
-    """东方财富成分股接口失败时回退同花顺。"""
+    """行业成分股使用同花顺接口；个股实时/历史行情统一使用腾讯。"""
     errors = []
     sources = [
-        ("东方财富", getattr(ak, "stock_board_industry_cons_em", None)),
         ("同花顺", getattr(ak, "stock_board_industry_cons_ths", None)),
     ]
     for source_name, loader in sources:
@@ -128,7 +126,7 @@ div[data-baseweb="select"]>div, .stTextInput input, .stNumberInput input {
 hr {border-color:#d8e5f3}
 </style>
 """, unsafe_allow_html=True)
-st.info("数据源：实时价格使用新浪行情；个股历史日K统一使用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
+st.info("数据源：实时价格和个股历史日K统一使用腾讯行情；历史日K采用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
 st.info("无穷成本线采用成交量加权均价估算：逐日计算（最高价+最低价+收盘价）÷3作为当日典型成交价，再按当日成交量累计加权。无需依赖历史成交额字段；使用腾讯前复权日K计算，属于市场平均成本近似指标，并非所有软件的专有标准公式。主力净流入数据尚未接入，本工具不把成交量代理冒充主力资金。")
 
 with st.sidebar:
@@ -156,7 +154,7 @@ with st.sidebar:
         selected_industries = st.multiselect("指定选股行业（可多选；不选=全行业）", industry_options)
     else:
         selected_industries = []
-        st.warning("行业列表暂时获取失败（已尝试东方财富和同花顺）。请稍后刷新；不选行业时仍可扫描全市场。")
+        st.warning("行业列表暂时获取失败（当前使用同花顺行业接口）。请稍后刷新；不选行业时仍可扫描全市场。")
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
 
 @st.cache_data(ttl=21600, show_spinner=False)
@@ -193,41 +191,45 @@ def get_stock_list():
     raise RuntimeError("股票列表接口连续失败；" + "；".join(errors[-4:]))
 
 @st.cache_data(ttl=60, show_spinner=False)
-def get_sina_quotes(codes):
-    """新浪实时行情，分批请求并重试；避免单批断连导致全局失败。"""
+def get_tencent_quotes(codes):
+    """腾讯 qt.gtimg.cn 实时行情，分批获取并重试。"""
     quotes = {}
     session = requests.Session()
     for j in range(0, len(codes), 80):
         batch = codes[j:j+80]
-        symbols = [("sh" if c.startswith(("5", "6", "9")) else "sz") + c for c in batch]
-        url = "https://hq.sinajs.cn/list=" + ",".join(symbols)
+        symbols = [
+            ("sh" if c.startswith(("5", "6", "9")) else "bj" if c.startswith(("4", "8")) else "sz") + c
+            for c in batch
+        ]
+        url = "https://qt.gtimg.cn/q=" + ",".join(symbols)
         for attempt in range(3):
             try:
                 response = session.get(
                     url, timeout=(6, 18),
-                    headers={"Referer": "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0"}
+                    headers={"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"}
                 )
                 response.raise_for_status()
                 response.encoding = "gbk"
                 for line in response.text.splitlines():
-                    match = re.search(r'hq_str_(sh|sz)(\d{6})="([^"]*)"', line)
+                    match = re.search(r'v_(sh|sz|bj)(\\d{6})="([^"]*)"', line)
                     if not match:
                         continue
-                    fields = match.group(3).split(",")
-                    if len(fields) < 4:
+                    fields = match.group(3).split("~")
+                    if len(fields) < 5:
                         continue
+                    name = fields[1].strip()
                     price = pd.to_numeric(fields[3], errors="coerce")
-                    previous = pd.to_numeric(fields[2], errors="coerce")
+                    previous = pd.to_numeric(fields[4], errors="coerce")
                     if pd.notna(price) and price > 0:
                         quotes[match.group(2)] = {
-                            "name": fields[0], "price": float(price),
+                            "name": name, "price": float(price),
                             "change_pct": (float(price) / float(previous) - 1) * 100
                             if pd.notna(previous) and previous > 0 else None
                         }
                 break
             except Exception:
                 if attempt < 2:
-                    time.sleep(0.6 * (attempt + 1))
+                    time.sleep(0.8 * (attempt + 1))
     return quotes
 
 def normalize_hist(raw):
@@ -697,10 +699,10 @@ if run_scan:
         if market["above_cost"] is not True:
             st.warning("指数尚未确认站上无穷成本线：按弱势/震荡/反弹环境处理，仅保留底部候选，不将反弹直接视为牛市反转。")
         rows=list(stocks[["代码","名称"]].itertuples(index=False,name=None))
-        quote_map=get_sina_quotes([str(c) for c,n in rows])
+        quote_map=get_tencent_quotes([str(c) for c,n in rows])
         results=[]
         progress=st.progress(0); status=st.empty()
-        st.caption(f"实时行情：新浪（成功取得 {len(quote_map)}/{len(rows)} 只）；历史日K：腾讯前复权 qfq；周K：腾讯前复权日K合成。")
+        st.caption(f"实时行情：腾讯（成功取得 {len(quote_map)}/{len(rows)} 只）；历史日K：腾讯前复权 qfq；周K：腾讯前复权日K合成。")
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures=[pool.submit(analyze_one,str(c),str(n),cfg,quote_map.get(str(c))) for c,n in rows]
             for done,f in enumerate(as_completed(futures),1):
@@ -717,7 +719,7 @@ if run_scan:
         st.session_state["market_state"]={k:v for k,v in market.items() if k!="hist"}
         st.success(f"扫描完成：发现 {len(results)} 只候选股票。")
         if len(quote_map) == 0:
-            st.warning("新浪实时行情暂时全部未取得；本次候选仍按腾讯前复权日K收盘价分析，请稍后重试实时行情。")
+            st.warning("腾讯实时行情暂时全部未取得；本次候选仍按腾讯前复权日K收盘价分析，请稍后重试实时行情。")
     except Exception as exc:
         st.error(f"扫描启动失败：{type(exc).__name__}: {exc}")
         st.caption("股票列表接口已配置重试和新浪列表回退；个股腾讯日K失败会跳过该股。")
