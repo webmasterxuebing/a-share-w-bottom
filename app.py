@@ -9,6 +9,17 @@ import requests
 import plotly.graph_objects as go
 import streamlit as st
 
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_industry_names():
+    try:
+        df = ak.stock_board_industry_name_em()
+        col = next((c for c in ["板块名称", "行业名称", "名称"] if c in df.columns), None)
+        if col is None:
+            return []
+        return sorted(df[col].dropna().astype(str).unique().tolist())
+    except Exception:
+        return []
+
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
 st.title("📈 A股低位底部形态选股雷达 V2.1")
 st.caption("V2.1 · 下降趋势末端标准W底 · 多重底 · 头肩底 · 量价/成本线/大盘环境综合筛选")
@@ -100,17 +111,6 @@ with st.sidebar:
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
 
 @st.cache_data(ttl=21600, show_spinner=False)
-def get_industry_names():
-    try:
-        df = ak.stock_board_industry_name_em()
-        col = next((c for c in ["板块名称", "行业名称", "名称"] if c in df.columns), None)
-        if col is None:
-            return []
-        return sorted(df[col].dropna().astype(str).unique().tolist())
-    except Exception:
-        return []
-
-@st.cache_data(ttl=21600, show_spinner=False)
 def get_industry_constituents(industry):
     df = ak.stock_board_industry_cons_em(symbol=industry)
     code_col = next((c for c in ["代码", "证券代码"] if c in df.columns), None)
@@ -119,9 +119,9 @@ def get_industry_constituents(industry):
         raise RuntimeError(f"{industry} 成分股字段无法识别：{list(df.columns)}")
     out = df[[code_col, name_col]].copy()
     out.columns = ["代码", "名称"]
-    out["代码"] = out["代码"].astype(str).str.replace(r"\\.0$", "", regex=True).str.zfill(6)
+    out["代码"] = out["代码"].astype(str).str.replace(r"\.0$", "", regex=True).str.zfill(6)
     out["名称"] = out["名称"].astype(str)
-    return out[out["代码"].str.fullmatch(r"\\d{6}")].drop_duplicates("代码")
+    return out[out["代码"].str.fullmatch(r"\d{6}")].drop_duplicates("代码")
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
