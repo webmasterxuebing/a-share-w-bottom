@@ -211,7 +211,7 @@ def get_tencent_quotes(codes):
                 response.raise_for_status()
                 response.encoding = "gbk"
                 for line in response.text.splitlines():
-                    match = re.search(r'v_(sh|sz|bj)(\\d{6})="([^"]*)"', line)
+                    match = re.search(r'v_(sh|sz|bj)(\d{6})="([^"]*)"', line)
                     if not match:
                         continue
                     fields = match.group(3).split("~")
