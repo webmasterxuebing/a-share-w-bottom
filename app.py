@@ -9,16 +9,60 @@ import requests
 import plotly.graph_objects as go
 import streamlit as st
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def get_industry_names():
-    try:
-        df = ak.stock_board_industry_name_em()
-        col = next((c for c in ["板块名称", "行业名称", "名称"] if c in df.columns), None)
-        if col is None:
-            return []
-        return sorted(df[col].dropna().astype(str).unique().tolist())
-    except Exception:
-        return []
+    """东方财富行业列表失败时自动回退同花顺。"""
+    sources = [
+        ("东方财富", getattr(ak, "stock_board_industry_name_em", None)),
+        ("同花顺", getattr(ak, "stock_board_industry_name_ths", None)),
+    ]
+    for source_name, loader in sources:
+        if loader is None:
+            continue
+        try:
+            df = loader()
+            if df is None or df.empty:
+                continue
+            col = next((c for c in ["板块名称", "行业名称", "行业", "name", "名称"] if c in df.columns), None)
+            if col is None:
+                continue
+            names = sorted(df[col].dropna().astype(str).str.strip().loc[lambda x: x.ne("")].unique().tolist())
+            if names:
+                return names
+        except Exception:
+            continue
+    return []
+
+
+def load_industry_constituents(industry):
+    """东方财富成分股接口失败时回退同花顺。"""
+    errors = []
+    sources = [
+        ("东方财富", getattr(ak, "stock_board_industry_cons_em", None)),
+        ("同花顺", getattr(ak, "stock_board_industry_cons_ths", None)),
+    ]
+    for source_name, loader in sources:
+        if loader is None:
+            continue
+        try:
+            df = loader(symbol=industry)
+            if df is None or df.empty:
+                raise RuntimeError("接口返回空数据")
+            code_col = next((c for c in ["代码", "证券代码", "股票代码", "成分股代码"] if c in df.columns), None)
+            name_col = next((c for c in ["名称", "证券简称", "股票简称", "成分股名称"] if c in df.columns), None)
+            if code_col is None or name_col is None:
+                raise RuntimeError(f"未识别字段：{list(df.columns)}")
+            out = df[[code_col, name_col]].copy()
+            out.columns = ["代码", "名称"]
+            out["代码"] = out["代码"].astype(str).str.replace(r"\.0$", "", regex=True).str.zfill(6)
+            out["名称"] = out["名称"].astype(str)
+            out = out[out["代码"].str.fullmatch(r"\d{6}")].drop_duplicates("代码")
+            if not out.empty:
+                return out
+            raise RuntimeError("成分股列表为空")
+        except Exception as exc:
+            errors.append(f"{source_name}:{type(exc).__name__}:{exc}")
+    raise RuntimeError(f"{industry} 成分股获取失败；" + "；".join(errors))
 
 st.set_page_config(page_title="A股低位底部形态选股雷达", page_icon="📈", layout="wide")
 st.title("📈 A股低位底部形态选股雷达 V2.1")
@@ -108,21 +152,16 @@ with st.sidebar:
     workers = st.select_slider("并发请求数", options=[1, 2, 3, 4, 5, 6], value=3)
     scan_limit = st.selectbox("扫描范围", ["全市场（耗时较长）", "先扫描前300只（测试）"], index=1)
     industry_options = get_industry_names()
-    selected_industries = st.multiselect("指定选股行业（可多选；不选=全行业）", industry_options)
+    if industry_options:
+        selected_industries = st.multiselect("指定选股行业（可多选；不选=全行业）", industry_options)
+    else:
+        selected_industries = []
+        st.warning("行业列表暂时获取失败（已尝试东方财富和同花顺）。请稍后刷新；不选行业时仍可扫描全市场。")
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_industry_constituents(industry):
-    df = ak.stock_board_industry_cons_em(symbol=industry)
-    code_col = next((c for c in ["代码", "证券代码"] if c in df.columns), None)
-    name_col = next((c for c in ["名称", "证券简称"] if c in df.columns), None)
-    if code_col is None or name_col is None:
-        raise RuntimeError(f"{industry} 成分股字段无法识别：{list(df.columns)}")
-    out = df[[code_col, name_col]].copy()
-    out.columns = ["代码", "名称"]
-    out["代码"] = out["代码"].astype(str).str.replace(r"\.0$", "", regex=True).str.zfill(6)
-    out["名称"] = out["名称"].astype(str)
-    return out[out["代码"].str.fullmatch(r"\d{6}")].drop_duplicates("代码")
+    return load_industry_constituents(industry)
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
