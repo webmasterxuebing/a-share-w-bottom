@@ -96,6 +96,7 @@ with st.sidebar:
     min_gap = st.slider("底部最少间隔（交易日）", 3, 25, 5)
     max_gap = st.slider("底部最多间隔（交易日）", 10, 60, 40)
     min_contraction = st.slider("右底缩量最低比例（%）", 0, 80, 10, 5)
+    only_standard_w = st.checkbox("只筛选标准W底（排除多重底/头肩底）", value=True)
     strict_w = True
     min_prior_drop = st.slider("左底前60日最低跌幅（%）", 10, 40, 20, 1)
     min_w_gap = st.slider("标准W底左右底最少间隔", 20, 40, 20, 1)
@@ -481,6 +482,8 @@ def analyze_one(code,name,cfg,quote=None):
             if not stable:
                 return None
         patterns=detect_patterns(h,cfg)
+        if cfg.get("only_standard_w", True):
+            patterns=[p for p in patterns if p.get("形态类型")=="下降趋势反转W底"]
         if not patterns: return None
         p=max(patterns,key=lambda x:(x.get("breakout_idx") is not None,x["points"][-1]))
         weekly=make_weekly_history(hist)
@@ -622,12 +625,15 @@ if run_scan:
         stocks=get_stock_list()
         if selected_industries:
             parts=[]
+            industry_membership={}
             for industry in selected_industries:
-                parts.append(get_industry_constituents(industry))
+                members=get_industry_constituents(industry)
+                parts.append(members)
+                for code in members["代码"].astype(str):
+                    industry_membership.setdefault(code,[]).append(industry)
             industry_stocks=pd.concat(parts,ignore_index=True).drop_duplicates("代码")
             stocks=stocks[stocks["代码"].isin(set(industry_stocks["代码"]))].copy()
-            industry_lookup=industry_stocks.set_index("代码")["名称"].to_dict()
-            stocks["行业"]=", ".join(selected_industries)
+            stocks["行业"]=stocks["代码"].map(lambda code:"、".join(industry_membership.get(str(code),[])))
             if stocks.empty:
                 st.warning("所选行业没有匹配到可扫描的A股成分股，请检查行业接口或重新选择。")
                 st.stop()
@@ -640,7 +646,7 @@ if run_scan:
         market=get_index_state(start,today)
         cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
              "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
-             "strict_w":True,"tol":bottom_tolerance/100,"min_middle_rise":min_middle_rise,
+             "strict_w":True,"only_standard_w":only_standard_w,"tol":bottom_tolerance/100,"min_middle_rise":min_middle_rise,
              "middle_peak_position":middle_peak_position,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
              "max_w_gap":max_w_gap,"min_neck_rise":min_neck_rise,"right_vol_limit":right_vol_limit,
              "start":start,"end":today,"market":market}
