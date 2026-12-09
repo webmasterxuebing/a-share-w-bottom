@@ -15,13 +15,62 @@ st.caption("V2.1 · 下降趋势末端标准W底 · 多重底 · 头肩底 · �
 
 st.markdown("""
 <style>
-.stApp {background:#0d0f13;color:#e7eaf0}
-[data-testid="stMetric"] {background:#171b23;border:1px solid #292f3a;padding:10px 13px;border-radius:7px}
-[data-testid="stMetricLabel"] {color:#9aa4b2;font-size:12px}
-[data-testid="stMetricValue"] {font-size:22px}
-[data-testid="stDataFrame"] {border:1px solid #292f3a;border-radius:7px}
-section[data-testid="stSidebar"] {background:#11151c}
-h1,h2,h3 {color:#edf1f7}
+/* V2.1 蓝红清爽主题：全站浅色背景，蓝色结构色，红色重点强调 */
+:root {
+  --navy:#164b83;
+  --blue:#2878c8;
+  --blue-soft:#eaf3ff;
+  --red:#d9364f;
+  --red-soft:#fff0f2;
+  --ink:#20344d;
+  --muted:#647b96;
+  --line:#d7e5f4;
+}
+.stApp {
+  background:linear-gradient(180deg,#f4f8ff 0%,#ffffff 52%,#f7faff 100%);
+  color:var(--ink);
+}
+[data-testid="stHeader"] {background:rgba(244,248,255,.92)}
+[data-testid="stToolbar"] {right:1rem}
+.block-container {padding-top:1.5rem;padding-bottom:2rem}
+h1,h2,h3,h4 {color:var(--navy)!important;font-weight:750}
+h1 {border-bottom:3px solid var(--red);padding-bottom:.55rem}
+p, label, .stMarkdown, [data-testid="stCaptionContainer"] {color:var(--ink)}
+[data-testid="stCaptionContainer"] p {color:var(--muted)}
+[data-testid="stMetric"] {
+  background:linear-gradient(145deg,#ffffff 0%,#edf5ff 100%);
+  border:1px solid #c8dcf2;
+  border-left:4px solid var(--blue);
+  padding:12px 14px;border-radius:12px;
+  box-shadow:0 3px 12px rgba(31,91,150,.07);
+}
+[data-testid="stMetricLabel"] {color:#55718f;font-size:12px;font-weight:650}
+[data-testid="stMetricValue"] {color:#174f88;font-size:23px;font-weight:750}
+[data-testid="stDataFrame"] {
+  border:1px solid #cbddef;border-radius:10px;overflow:hidden;
+  box-shadow:0 2px 10px rgba(31,91,150,.05);
+}
+section[data-testid="stSidebar"] {
+  background:linear-gradient(180deg,#eaf3ff 0%,#f7faff 100%);
+  border-right:1px solid #c9dcef;
+}
+section[data-testid="stSidebar"] h2,section[data-testid="stSidebar"] h3 {color:#174f88!important}
+.stButton>button, .stDownloadButton>button {
+  background:linear-gradient(100deg,#1766ad,#287fcf);
+  color:#fff;border:1px solid #1766ad;border-radius:9px;
+  font-weight:700;box-shadow:0 3px 9px rgba(25,100,170,.18);
+}
+.stButton>button:hover,.stDownloadButton>button:hover {
+  background:linear-gradient(100deg,#d9364f,#ec5268);
+  border-color:#d9364f;color:#fff;
+}
+.stButton>button:focus,.stDownloadButton>button:focus {box-shadow:0 0 0 .2rem rgba(217,54,79,.2)}
+div[data-baseweb="select"]>div, .stTextInput input, .stNumberInput input {
+  background:#fff;border-color:#c8d9eb;border-radius:8px;color:#20344d;
+}
+.stSlider [data-baseweb="slider"] div[role="slider"] {background:#d9364f;border-color:#d9364f}
+.stAlert {border-radius:10px}
+hr {border-color:#d8e5f3}
 </style>
 """, unsafe_allow_html=True)
 st.info("数据源：实时价格使用新浪行情；个股历史日K统一使用腾讯前复权（qfq），周K由同一批腾讯前复权日K按周聚合，确保复权口径一致。接口失败会自动重试，单只股票失败跳过，不中断全市场扫描。")
@@ -499,11 +548,11 @@ def draw_chart(item):
     right=item.get("_right_bottom")
     if start is not None and right is not None and start<right:
         fig.add_vrect(x0=h.loc[start,"date"],x1=h.loc[right,"date"],
-            fillcolor="rgba(90,130,180,0.10)",line_width=0,annotation_text="前置下跌+筑底区间")
+            fillcolor="rgba(40,120,200,0.10)",line_width=0,annotation_text="前置下跌+筑底区间")
         peak_idx=int(h.loc[start:right,"high"].idxmax())
         fig.add_trace(go.Scatter(x=[h.loc[peak_idx,"date"],h.loc[pts[0],"date"]],
             y=[h.loc[peak_idx,"high"],h.loc[pts[0],"low"]],mode="lines+markers",
-            line=dict(color="#778899",dash="dot"),name="前置下跌段"))
+            line=dict(color="#2878c8",dash="dot",width=2),name="前置下跌段"))
         fig.add_trace(go.Scatter(x=[h.loc[peak_idx,"date"]],y=[h.loc[peak_idx,"high"]],
             mode="markers+text",text=["前高"],textposition="top center",
             marker=dict(size=9,symbol="circle"),name="前置阶段高点"))
@@ -511,9 +560,9 @@ def draw_chart(item):
         text=[f"底{i+1}" for i in range(len(pts))],textposition="bottom center",
         marker=dict(size=11,symbol="triangle-up"),name="底部点位"))
     neck=float(item["颈线"])
-    fig.add_hline(y=neck,line_dash="dash",annotation_text=f"颈线 {neck:.2f}")
+    fig.add_hline(y=neck,line_dash="dash",line_color="#d9364f",line_width=2,annotation_text=f"颈线 {neck:.2f}",annotation_font_color="#d9364f")
     cost=item["无穷成本线(近似)"]
-    if cost is not None: fig.add_hline(y=cost,line_dash="dot",annotation_text=f"无穷成本线(近似) {cost:.2f}")
+    if cost is not None: fig.add_hline(y=cost,line_dash="dot",line_color="#2878c8",line_width=2,annotation_text=f"无穷成本线(近似) {cost:.2f}",annotation_font_color="#2878c8")
     bi=item.get("_breakout_idx")
     if bi is not None and bi<len(h):
         fig.add_trace(go.Scatter(x=[h.loc[bi,"date"]],y=[h.loc[bi,"close"]],
@@ -522,8 +571,13 @@ def draw_chart(item):
     if len(pts)==2:
         a,b=pts
         fig.add_vrect(x0=h.loc[a,"date"],x1=h.loc[b,"date"],
-            fillcolor="rgba(60,180,120,0.12)",line_width=0,annotation_text="右底缩量观察区")
-    fig.update_layout(height=540,xaxis_rangeslider_visible=False,margin=dict(l=20,r=20,t=35,b=20))
+            fillcolor="rgba(217,54,79,0.10)",line_width=0,annotation_text="右底缩量观察区")
+    fig.update_layout(height=540,template="plotly_white",paper_bgcolor="#ffffff",plot_bgcolor="#fbfdff",
+        font=dict(color="#20344d",family="Arial, Microsoft YaHei, sans-serif"),
+        xaxis=dict(gridcolor="#e6eef7",linecolor="#cbddef",zerolinecolor="#e6eef7"),
+        yaxis=dict(gridcolor="#e6eef7",linecolor="#cbddef",zerolinecolor="#e6eef7"),
+        legend=dict(bgcolor="rgba(255,255,255,.8)",bordercolor="#d7e5f4",borderwidth=1),
+        xaxis_rangeslider_visible=False,margin=dict(l=20,r=20,t=35,b=20))
     return fig
 
 if run_scan:
@@ -623,7 +677,7 @@ if results:
         }
         st.dataframe(df,use_container_width=True,hide_index=True,column_config=column_cfg)
     show_grade("🔴 S级｜优先观察","形态与量价条件较强，仍需结合盘面确认。",s_rows,"#ff6673")
-    show_grade("🟠 A级｜重点研究","底部结构较清晰，等待突破或回踩信号。",a_rows,"#e7a64b")
+    show_grade("🔴 A级｜重点研究","底部结构较清晰，等待突破或回踩信号。",a_rows,"#e7a64b")
     show_grade("🔵 B/C级｜等待确认","尚需改善量价、成本线或相对强弱。",b_rows,"#70a9ff")
 
     st.subheader("个股详细K线")
