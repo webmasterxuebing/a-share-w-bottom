@@ -542,7 +542,9 @@ def analyze_one(code,name,cfg,quote=None):
 def draw_chart(item):
     h=item["_hist"]; pts=item["_points"]
     fig=go.Figure(data=[go.Candlestick(x=h["date"],open=h["open"],high=h["high"],
-        low=h["low"],close=h["close"],name="日K")])
+        low=h["low"],close=h["close"],name="日K",
+        increasing_line_color="#d9364f",decreasing_line_color="#2878c8",
+        increasing_fillcolor="#fff0f2",decreasing_fillcolor="#eaf3ff")])
     # 前置下跌段、底部点位、颈线和突破位
     start=item.get("_pattern_start")
     right=item.get("_right_bottom")
