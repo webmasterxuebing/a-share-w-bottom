@@ -195,8 +195,8 @@ def get_tencent_quotes(codes):
     """腾讯 qt.gtimg.cn 实时行情，分批获取并重试。"""
     quotes = {}
     session = requests.Session()
-    for j in range(0, len(codes), 80):
-        batch = codes[j:j+80]
+    for j in range(0, len(codes), 50):
+        batch = codes[j:j+50]
         symbols = [
             ("sh" if c.startswith(("5", "6", "9")) else "bj" if c.startswith(("4", "8")) else "sz") + c
             for c in batch
@@ -210,10 +210,7 @@ def get_tencent_quotes(codes):
                 )
                 response.raise_for_status()
                 response.encoding = "gbk"
-                for line in response.text.splitlines():
-                    match = re.search(r'v_(sh|sz|bj)(\d{6})="([^"]*)"', line)
-                    if not match:
-                        continue
+                for match in re.finditer(r'v_(sh|sz|bj)(\d{6})="([^"]*)"', response.text):
                     fields = match.group(3).split("~")
                     if len(fields) < 5:
                         continue
