@@ -79,7 +79,9 @@ st.info("无穷成本线采用成交量加权均价估算：逐日计算（最�
 with st.sidebar:
     st.header("扫描参数")
     lookback = st.slider("形态回看交易日", 60, 180, 120, 10)
-    bottom_tolerance = st.slider("底部价格差上限（%）", 1.0, 10.0, 4.0, 0.5)
+    bottom_tolerance = st.slider("左右底价格差上限（%）", 1.0, 5.0, 3.0, 0.5)
+    min_middle_rise = st.slider("W中间反弹高度最低（%）", 8, 25, 12, 1)
+    middle_peak_position = st.slider("中间高点位置容差（%）", 20, 40, 30, 5)
     min_gap = st.slider("底部最少间隔（交易日）", 3, 25, 5)
     max_gap = st.slider("底部最多间隔（交易日）", 10, 60, 40)
     min_contraction = st.slider("右底缩量最低比例（%）", 0, 80, 10, 5)
@@ -87,13 +89,39 @@ with st.sidebar:
     min_prior_drop = st.slider("左底前60日最低跌幅（%）", 10, 40, 20, 1)
     min_w_gap = st.slider("标准W底左右底最少间隔", 20, 40, 20, 1)
     max_w_gap = st.slider("标准W底左右底最多间隔", 40, 60, 60, 1)
-    min_neck_rise = st.slider("左底反弹至颈线最低幅度（%）", 5, 20, 10, 1)
+    min_neck_rise = st.slider("左底反弹至颈线最低幅度（%）", 8, 25, 12, 1)
     right_vol_limit = st.slider("右底成交量不高于左底（%）", 40, 90, 70, 5)
     breakout_multiple = st.slider("突破放量倍数（相对20日均量）", 1.0, 3.0, 1.5, 0.1)
     market_filter = st.checkbox("启用大盘环境与相对强弱过滤", value=True)
     workers = st.select_slider("并发请求数", options=[1, 2, 3, 4, 5, 6], value=3)
     scan_limit = st.selectbox("扫描范围", ["全市场（耗时较长）", "先扫描前300只（测试）"], index=1)
+    industry_options = get_industry_names()
+    selected_industries = st.multiselect("指定选股行业（可多选；不选=全行业）", industry_options)
     run_scan = st.button("🔍 开始扫描", type="primary", use_container_width=True)
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_industry_names():
+    try:
+        df = ak.stock_board_industry_name_em()
+        col = next((c for c in ["板块名称", "行业名称", "名称"] if c in df.columns), None)
+        if col is None:
+            return []
+        return sorted(df[col].dropna().astype(str).unique().tolist())
+    except Exception:
+        return []
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def get_industry_constituents(industry):
+    df = ak.stock_board_industry_cons_em(symbol=industry)
+    code_col = next((c for c in ["代码", "证券代码"] if c in df.columns), None)
+    name_col = next((c for c in ["名称", "证券简称"] if c in df.columns), None)
+    if code_col is None or name_col is None:
+        raise RuntimeError(f"{industry} 成分股字段无法识别：{list(df.columns)}")
+    out = df[[code_col, name_col]].copy()
+    out.columns = ["代码", "名称"]
+    out["代码"] = out["代码"].astype(str).str.replace(r"\\.0$", "", regex=True).str.zfill(6)
+    out["名称"] = out["名称"].astype(str)
+    return out[out["代码"].str.fullmatch(r"\\d{6}")].drop_duplicates("代码")
 
 @st.cache_data(ttl=21600, show_spinner=False)
 def get_stock_list():
@@ -330,21 +358,28 @@ def detect_patterns(h,cfg):
     lows=get_local_lows(h["low"]); found=[]
     if len(h)<35 or not lows: return found
 
-    # A类：先经历趋势下跌，再构筑标准W底；未突破也保留为B级观察候选
+    # A类：严格标准W。要求双底价格接近、中央反弹峰值突出且位于中段，避免把普通锯齿当W。
     for li,left in enumerate(lows[:-1]):
         for right in lows[li+1:]:
             gap=right-left
             if gap<cfg["min_w_gap"]: continue
             if gap>cfg["max_w_gap"]: break
             lp,rp=float(h.loc[left,"low"]),float(h.loc[right,"low"])
-            if lp<=0 or rp<=0 or abs(rp/lp-1)>.05: continue
+            if lp<=0 or rp<=0 or abs(rp/lp-1)>cfg["tol"]: continue
             drop=_prior_decline(h,left)
             if drop is None or drop<cfg["min_prior_drop"] or not _ma_bearish_at(h,left): continue
             if left+3>=len(h) or float(h.iloc[left+1:left+4]["low"].min())<lp: continue
             neck_slice=h.iloc[left+1:right]
             if neck_slice.empty: continue
             neck_idx=int(neck_slice["high"].idxmax()); neck=float(h.loc[neck_idx,"high"])
-            rebound=(neck/lp-1)*100
+            rebound_left=(neck/lp-1)*100
+            rebound_right=(neck/rp-1)*100
+            # 中间峰值必须明显高于左右底，且落在两底区间的中段
+            peak_pos=(neck_idx-left)/gap
+            edge=cfg["middle_peak_position"]/100
+            if peak_pos<edge or peak_pos>(1-edge): continue
+            if min(rebound_left,rebound_right)<cfg["min_middle_rise"]: continue
+            rebound=rebound_left
             if rebound<cfg["min_neck_rise"]: continue
             if rp<lp:
                 if rp<lp*.95: continue
@@ -585,6 +620,19 @@ def draw_chart(item):
 if run_scan:
     try:
         stocks=get_stock_list()
+        if selected_industries:
+            parts=[]
+            for industry in selected_industries:
+                parts.append(get_industry_constituents(industry))
+            industry_stocks=pd.concat(parts,ignore_index=True).drop_duplicates("代码")
+            stocks=stocks[stocks["代码"].isin(set(industry_stocks["代码"]))].copy()
+            industry_lookup=industry_stocks.set_index("代码")["名称"].to_dict()
+            stocks["行业"]=", ".join(selected_industries)
+            if stocks.empty:
+                st.warning("所选行业没有匹配到可扫描的A股成分股，请检查行业接口或重新选择。")
+                st.stop()
+        else:
+            stocks["行业"]="全部行业"
         if scan_limit.startswith("先扫描"): stocks=stocks.head(300)
         today=datetime.now().strftime("%Y%m%d")
         # 拉取尽可能长的历史区间用于累计成本线；形态计算只使用最近lookback根K线
@@ -592,7 +640,8 @@ if run_scan:
         market=get_index_state(start,today)
         cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
              "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
-             "strict_w":True,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
+             "strict_w":True,"tol":bottom_tolerance/100,"min_middle_rise":min_middle_rise,
+             "middle_peak_position":middle_peak_position,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
              "max_w_gap":max_w_gap,"min_neck_rise":min_neck_rise,"right_vol_limit":right_vol_limit,
              "start":start,"end":today,"market":market}
         st.subheader("市场环境")
@@ -611,7 +660,9 @@ if run_scan:
             futures=[pool.submit(analyze_one,str(c),str(n),cfg,quote_map.get(str(c))) for c,n in rows]
             for done,f in enumerate(as_completed(futures),1):
                 r=f.result()
-                if r: results.append(r)
+                if r:
+                    r["所属行业"]=str(stocks.loc[stocks["代码"]==r["代码"],"行业"].iloc[0]) if "行业" in stocks.columns and (stocks["代码"]==r["代码"]).any() else "未分类"
+                    results.append(r)
                 if done%10==0 or done==len(futures):
                     progress.progress(done/len(futures)); status.write(f"已检查 {done}/{len(futures)} 只，发现 {len(results)} 只候选")
         if market_filter and market["return20"] is not None:
@@ -652,7 +703,7 @@ if results:
         if not rows:
             st.caption("暂无符合条件的股票")
             return
-        fields=["代码","名称","当前价","涨跌幅%","形态类型","形态状态","左底","头部","右底","颈线","缩量比例%","反弹/回调量比","前置下跌幅度%","左底至颈线反弹%","右底回调量/20日均量","突破确认","突破量倍数","无穷成本线(近似)","个股20日涨跌幅%","相对大盘强弱","位置","_spark"]
+        fields=["代码","名称","所属行业","当前价","涨跌幅%","形态类型","形态状态","左底","头部","右底","颈线","缩量比例%","反弹/回调量比","前置下跌幅度%","左底至颈线反弹%","右底回调量/20日均量","突破确认","突破量倍数","无穷成本线(近似)","个股20日涨跌幅%","相对大盘强弱","位置","_spark"]
         data=[]
         for r in rows:
             data.append({k:r.get(k) for k in fields})
