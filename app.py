@@ -644,7 +644,7 @@ if run_scan:
         # 拉取尽可能长的历史区间用于累计成本线；形态计算只使用最近lookback根K线
         start="20000101"
         market=get_index_state(start,today)
-        cfg={"lookback":lookback,"tol":bottom_tolerance/100,"min_gap":min_gap,"max_gap":max_gap,
+        cfg={"lookback":lookback,"min_gap":min_gap,"max_gap":max_gap,
              "min_contraction":min_contraction,"breakout_multiple":breakout_multiple,
              "strict_w":True,"only_standard_w":only_standard_w,"tol":bottom_tolerance/100,"min_middle_rise":min_middle_rise,
              "middle_peak_position":middle_peak_position,"min_prior_drop":min_prior_drop,"min_w_gap":min_w_gap,
@@ -657,7 +657,7 @@ if run_scan:
         m3.metric("指数近似成本线",f'{market["cost"]:.2f}' if market.get("cost") is not None and pd.notna(market["cost"]) else "暂无")
         if market["above_cost"] is not True:
             st.warning("指数尚未确认站上无穷成本线：按弱势/震荡/反弹环境处理，仅保留底部候选，不将反弹直接视为牛市反转。")
-        rows=list(stocks.itertuples(index=False,name=None))
+        rows=list(stocks[["代码","名称"]].itertuples(index=False,name=None))
         quote_map=get_sina_quotes([str(c) for c,n in rows])
         results=[]
         progress=st.progress(0); status=st.empty()
