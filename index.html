@@ -524,8 +524,11 @@ async function analyzeOne(code,idxK,idxTimeline,opt,presetName,endDate){
   // 详情窗口以选定交易日为中心，前后各30个交易日；逐日回算严格不使用未来数据。
   const idxByDate=new Map(idxTimeline.map((k,i)=>[k.date,i]));
   const ratingMarks=[];
-  if(detailAvailable){
-    for(const day of displayKl){
+  const ratingDateSet=new Set(kl.slice(-60).map(k=>k.date));
+  if(detailAvailable) displayKl.forEach(k=>ratingDateSet.add(k.date));
+  const ratingDays=allKl.filter(k=>ratingDateSet.has(k.date));
+  {
+    for(const day of ratingDays){
       const i=allKl.findIndex(k=>k.date===day.date);
       const idxEnd=idxByDate.get(day.date);
       if(idxEnd==null) continue;
@@ -734,7 +737,6 @@ scanDateInput.value=localDateString();
 async function scan(){
   const requestedDate=scanDateInput.value||localDateString();
   if(requestedDate>localDateString()){ alert("不能选择未来日期"); return; }
-  selectedEndDate=requestedDate;
   if(scanning){
     if(!confirm("海选进行中，您确定要停止吗？")) return;
     abortFlag=true;            // 通知旧任务停止领取新标的
