@@ -482,7 +482,6 @@ async function analyzeOne(code,idxK,opt,presetName,endDate){
     const hist=kl.slice(0,i+1);
     const histIdx=idxK.slice(0,idxEnd+1);
     const histPat=detectPattern(hist,opt);
-    if(histPat.type==="—") continue;
     const histVol=volumeAnalysis(hist);
     const histCost=costLine(hist);
     const histClose=day.close;
