@@ -506,7 +506,7 @@ async function analyzeOne(code,idxK,idxTimeline,opt,presetName,endDate){
   latestKl.filter(k=>k.date>scanDate).forEach(k=>merged.set(k.date,k));
   const allKl=[...merged.values()].sort((a,b)=>a.date.localeCompare(b.date));
   const center=allKl.findIndex(k=>k.date===scanDate);
-  const detailAvailable=center>=30 && allKl.length-center-1>=30;
+  const detailAvailable=center>=30;
   const displayKl=detailAvailable?allKl.slice(center-30,center+31):[];
   const name=presetName||await fetchQuoteName(code);
   const pat=detectPattern(kl,opt);
@@ -613,12 +613,14 @@ function detailCandleSVG(r){
 }
 function openStockDetail(r){
   if(!r.detailAvailable){
-    alert(`选定日期 ${r.scanDate||"未知"} 之后不足30个交易日（或之前不足30个交易日），按规则不显示详情K线。`);
+    alert(`选定日期 ${r.scanDate||"未知"} 之前不足30个交易日，无法显示完整的前30日K线。`);
     return;
   }
   const days=r.displayKl,marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
   $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜选定日期前后各30个交易日K线评级`;
-  $("stockModalSub").textContent=`中心日期 ${r.scanDate} ｜ 前30个交易日 + 选定日 + 后30个交易日，共61个交易日 ｜ 圆圈对应当日收盘价位置`;
+  const beforeCount=days.filter(k=>k.date<r.scanDate).length;
+  const afterCount=days.filter(k=>k.date>r.scanDate).length;
+  $("stockModalSub").textContent=`中心日期 ${r.scanDate} ｜ 前${beforeCount}个交易日 + 选定日 + 后${afterCount}个交易日，共${days.length}个交易日 ｜ 后续数据不足30日时按实际数量显示`;
   $("stockDetailChart").innerHTML=detailCandleSVG(r);
   $("stockDailyRows").innerHTML=[...days].reverse().map((k,i)=>{
     const prev=days[days.length-1-i-1],chg=prev?k.close/prev.close-1:null,g=marks.get(k.date)||"—";
