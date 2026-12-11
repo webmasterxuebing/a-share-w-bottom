@@ -566,13 +566,13 @@ function rowHtml(r,i){
     <td>${distTxt}</td>
     <td>${relTxt}</td>
     <td><span>${fmt(r.pos)}</span></td>
-    <td><span class="chart" data-code="${r.code}" title="点击查看近30个交易日K线及每天评级">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
+    <td><span class="chart" data-code="${r.code}" title="点击查看近60个交易日K线及每天评级">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
   </tr>`;
 }
 function ratingColor(g){return ({S:"#d9364f",A:"#e58a24",B:"#2878c8",C:"#718096",X:"#a12626"})[g]||"#718096";}
 function ratingName(g){return ({S:"优先观察",A:"重点观察",B:"等待确认",C:"继续观察",X:"剔除"})[g]||"无评级";}
 function detailCandleSVG(r){
-  const days=r.kl.slice(-30),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  const days=r.kl.slice(-60),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
   const w=960,h=360,left=62,right=18,top=24,bottom=44,plotH=h-top-bottom,plotW=w-left-right;
   const hi=Math.max(...days.map(k=>k.high)),lo=Math.min(...days.map(k=>k.low));
   const span=(hi-lo)||Math.max(1,hi*.01),y=v=>top+(hi-v)/span*plotH;
@@ -594,11 +594,11 @@ function detailCandleSVG(r){
     }
     if(i===0||i===days.length-1||i%5===0) labels+=`<text x="${x.toFixed(1)}" y="${h-15}" text-anchor="middle" font-size="10" fill="#71869d">${k.date.slice(5)}</text>`;
   });
-  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}最近30个交易日K线及逐日评级"><title>${r.name}（${r.code}）最近30个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}最近60个交易日K线及逐日评级"><title>${r.name}（${r.code}）最近60个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
 }
 function openStockDetail(r){
-  const days=r.kl.slice(-30),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
-  $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜近30个交易日K线评级`;
+  const days=r.kl.slice(-60),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜近60个交易日K线评级`;
   $("stockModalSub").textContent=`收盘价 ${fmt(r.price)} ｜ 当前评级 ${r.grade||"—"} ｜ 每个圆圈对应当天收盘价位置`;
   $("stockDetailChart").innerHTML=detailCandleSVG(r);
   $("stockDailyRows").innerHTML=[...days].reverse().map((k,i)=>{
