@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="A股低位底部形态选股雷达：W底、多重底、头肩底，结合量能、成本线与相对强度。">
+<title>A股低位底部形态选股雷达 V2.0</title><style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d0f13;color:#e6e9ee;font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+header{position:sticky;top:0;z-index:9;background:rgba(13,15,19,.94);backdrop-filter:blur(10px);border-bottom:1px solid #23272f;padding:13px 20px}
+header h1{margin:0;font-size:17px;letter-spacing:.4px}
+header .m{color:#767d8a;font-size:11.5px;margin-top:4px}
+.wrap{max-width:1680px;margin:0 auto;padding:18px 20px 40px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px;margin-bottom:16px}
+.c{background:#151921;border:1px solid #23272f;border-radius:9px;padding:12px 14px}
+.c .k{color:#7d8492;font-size:11.5px}
+.c .v{font-size:20px;font-weight:700;margin-top:5px}
+.v.red{color:#ff6a6a} .v.grn{color:#48c98a} .v.blu{color:#6ba4ff}
+.mkt{background:#151921;border:1px solid #23272f;border-left:3px solid #ff8b5a;border-radius:8px;padding:13px 15px;font-size:12.5px;line-height:1.85;color:#a9b0bc;margin-bottom:18px}
+.mkt b{color:#e6e9ee}
+.ops{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:18px}
+.ops button{background:#6ba4ff;color:#0d0f13;border:0;border-radius:7px;padding:9px 18px;font-size:13px;font-weight:700;cursor:pointer}
+.ops button.sec{background:#1a1e26;color:#c3dbff;border:1px solid #2a303a}
+.ops textarea{background:#151921;border:1px solid #23272f;color:#e6e9ee;border-radius:7px;padding:8px 10px;font-size:12px;min-width:280px;flex:1;min-height:38px}
+.ops .tip{color:#767d8a;font-size:11.5px}
+.pool-list{margin-top:8px;max-height:260px;overflow:auto;background:#151921;border:1px solid #23272f;border-radius:8px;padding:10px;font-size:11.5px;color:#98a0ad;line-height:1.9}
+.pitem{display:inline-flex;align-items:center;margin:0 10px 2px 0;white-space:nowrap}
+.pitem .pcode{color:#8b919d}
+.pitem .pname{color:#e6e9ee;margin-left:4px}
+.pstate{font-style:normal;font-size:10.5px;border-radius:3px;padding:0 6px;margin-left:6px;white-space:nowrap}
+.st-pending{background:#2a2f39;color:#7d8492}
+.st-run{background:#1d3a6b;color:#c3dbff}
+.st-x{background:#2a2f39;color:#6b7280}
+.st-err{background:#3f1d1d;color:#ff9b9b}
+.pitem.on{background:#1a2130;border-radius:4px}
+.status-bar{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 14px}
+.chip{background:#1a1e26;border:1px solid #2a303a;color:#98a0ad;border-radius:14px;padding:5px 12px;font-size:12px;cursor:pointer}
+.chip.on{background:#1d3a6b;color:#c3dbff;border-color:#3b82f6}
+.chip .n{margin-left:5px;color:#767d8a}
+td .st{cursor:pointer}
+td .st:hover{outline:1px solid #3b82f6}
+.bar{height:5px;background:#1a1e26;border-radius:4px;overflow:hidden;margin-bottom:18px}
+.bar div{height:100%;background:#6ba4ff;width:0;transition:width .3s}
+h3{font-size:14.5px;margin:26px 0 6px;display:flex;align-items:center;gap:9px;font-weight:600}
+h3 em{font-style:normal;color:#767d8a;font-size:11.5px;font-weight:400}
+.badge{font-size:11px;padding:2px 7px;border-radius:4px;font-weight:700}
+.gS{background:#7a1f2b;color:#ffd7d7} .gA{background:#7a4a12;color:#ffe0b0}
+.gB{background:#1d3a6b;color:#c3dbff} .gC{background:#2a2f39;color:#b8c0cc}
+.desc{color:#7d8492;font-size:12px;margin:0 0 9px}
+.tw{overflow-x:auto;border:1px solid #23272f;border-radius:9px}
+table{border-collapse:collapse;width:100%;font-size:12px;min-width:1560px}
+th,td{padding:8px 9px;text-align:center;border-bottom:1px solid #1b1f27;white-space:nowrap;vertical-align:middle}
+th{background:#1a1e26;color:#98a0ad;font-weight:600;position:sticky;top:0}
+tr:hover td{background:#171b23}
+.nm{font-weight:700;color:#fff}
+.pc{font-size:10.5px;color:#8b919d;margin-left:4px}
+.lw{color:#d9a94a;font-size:11.5px}
+.neck{color:#6ba4ff;font-weight:700}
+.up{color:#48c98a} .dn{color:#ff8a8a}
+.st{font-size:11px;padding:1px 6px;border-radius:3px}
+.sb{background:#7a1f2b;color:#ffd7d7} .sa{background:#7a4a12;color:#ffe0b0}
+.sd{background:#1d3a6b;color:#c3dbff} .sc{background:#2a2f39;color:#b8c0cc}
+.chart{display:block;line-height:0}
+.empty{background:#151921;border:1px dashed #2a303a;color:#6b7280;padding:18px;border-radius:8px;font-size:12.5px}
+.risk{margin:28px 0 8px;background:#241d12;border:1px solid #6b4d15;color:#d8b06a;padding:14px 16px;border-radius:8px;font-size:12px;line-height:1.95}
+footer{color:#5b616c;font-size:11px;text-align:center;padding:14px 0}
+
+
+/* 清爽蓝红主题 */
+body{background:#f3f7fd;color:#20344d}
+header{background:rgba(244,248,255,.96);border-bottom:1px solid #d6e3f2;box-shadow:0 2px 10px rgba(30,80,130,.06)}
+header .m{color:#66809c}
+.c{background:#fff;border:1px solid #d5e3f2;box-shadow:0 3px 12px rgba(30,80,130,.05)}
+.c .k{color:#607b98}.c .v{color:#174f88}
+.v.red{color:#d9364f}.v.grn{color:#16875a}.v.blu{color:#2878c8}
+.mkt{background:#edf5ff;border:1px solid #d0e1f4;border-left:3px solid #d9364f;color:#45627f}
+.mkt b{color:#174f88}
+.ops button{background:#2878c8;color:#fff}.ops button:hover{background:#d9364f}
+.ops button.sec{background:#fff;color:#2878c8;border:1px solid #c8d9eb}
+.ops textarea{background:#fff;border:1px solid #c8d9eb;color:#20344d}
+.ops .tip{color:#66809c}
+.pool-list{background:#fff;border:1px solid #d5e3f2;color:#58728e}
+.pitem .pcode{color:#2878c8}.pitem .pname{color:#20344d}
+.st-pending{background:#eef2f7;color:#718096}.st-run{background:#e4f0ff;color:#1766ad}
+.st-x{background:#eef2f7;color:#7b8794}.st-err{background:#fff0f2;color:#c62843}
+.pitem.on{background:#edf5ff}
+.chip{background:#fff;border:1px solid #d5e3f2;color:#58728e}
+.chip.on{background:#e7f1ff;color:#1766ad;border-color:#2878c8}
+.chip .n{color:#71869d}.td .st:hover{outline:1px solid #2878c8}
+.bar{background:#e6edf6}.bar div{background:linear-gradient(90deg,#2878c8,#d9364f)}
+h3{color:#174f88}h3 em{color:#71869d}
+.gS{background:#ffe8ec;color:#c62843}.gA{background:#fff0df;color:#a85a0b}
+.gB{background:#e7f1ff;color:#1766ad}.gC{background:#eef2f7;color:#65758b}
+.desc{color:#66809c}.tw{border:1px solid #d5e3f2;background:#fff}
+th,td{border-bottom:1px solid #e6edf5;color:#344b64}
+th{background:#edf4fc;color:#45627f}tr:hover td{background:#f5f9ff}
+.nm{color:#20344d}.pc{color:#71869d}.lw{color:#b36a18}.neck{color:#2878c8}
+.up{color:#16875a}.dn{color:#d9364f}
+.sb{background:#ffe8ec;color:#c62843}.sa{background:#fff0df;color:#a85a0b}
+.sd{background:#e7f1ff;color:#1766ad}.sc{background:#eef2f7;color:#65758b}
+.empty{background:#f8fbff;border:1px dashed #cfdae8;color:#71869d}
+.risk{background:#fff6f0;border:1px solid #f0c9b9;color:#88553d}
+footer{color:#71869d}
+</style></head>
+<body>
+
+<header>
+  <h1>A股低位底部形态选股雷达 V2.0</h1>
+  <div class="m" id="meta">点击「开始扫描」抓取行情并运行形态识别</div>
+</header>
+
+<div class="wrap">
+
+  <div class="stats" id="stats">
+    <div class="c"><span class="k">上证指数</span><span class="v" id="stIdx">—</span></div>
+    <div class="c"><span class="k">指数∞成本均线</span><span class="v blu" id="stCost">—</span></div>
+    <div class="c"><span class="k">指数距∞成本</span><span class="v" id="stDist">—</span></div>
+    <div class="c"><span class="k">市场状态</span><span class="v" id="stState" style="font-size:13px">—</span></div>
+    <div class="c"><span class="k">熊股（∞下方·60日跌超10%）</span><span class="v red" id="stBear">—</span></div>
+    <div class="c"><span class="k">今日入选</span><span class="v" id="stPick">—</span></div>
+  </div>
+
+  <div class="mkt">
+    <b>筛选逻辑</b>：低位企稳 → 底部形态（W底/多重底/头肩底）→ 缩量调整 → 反弹放量 → <b>收盘</b>放量突破颈线 → ∞成本均线定位 → 相对大盘强弱。<br>
+    形态成立以收盘价站上颈线 1% 为准，盘中冲高回落<b>不算</b>突破；跌破颈线 3% 标记失效并剔除。<br>
+    <b>量能口径</b>：成交量只能反映量价强弱，<b>不代表主力净流入或主力建仓</b>，本表不使用成交量冒充资金流数据。
+  </div>
+
+  <div class="ops">
+    <button id="btnScan">开始海选</button>
+    <label class="tip">海选数量
+      <input type="number" id="poolSize" value="2000" min="50" max="5000" step="50" style="width:80px;background:#151921;border:1px solid #23272f;color:#e6e9ee;border-radius:7px;padding:7px 9px">
+    </label>
+    <textarea id="codeInput" placeholder="自选代码（6位数字，逗号/空格/换行分隔；填写后仅扫自选，留空按成交额海选全市场）"></textarea>
+    <span class="tip">海选池 = 近一交易日成交额靠前的沪深A股，自动剔除 ST、停牌、北交所</span>
+  </div>
+  <div class="bar"><div id="bar"></div></div>
+  <details id="poolBox" style="margin-bottom:18px"><summary id="poolSummary">海选池清单（扫描后展开）</summary>
+    <div id="poolList" class="pool-list"></div>
+  </details>
+
+  <div id="statusBar" class="status-bar"></div>
+
+  <h3><span class="badge gS">S级</span>优先观察<em id="cntS"></em></h3>
+  <p class="desc">形态成立 + 放量突破颈线 + 站上∞成本 + 强于大盘</p>
+  <div class="tw"><table><thead><tr>
+    <th>#</th><th>代码</th><th>名称</th><th>现价</th><th>形态</th><th>状态</th><th>左底</th><th>头部</th><th>右底</th>
+    <th>颈线</th><th>缩量比</th><th>反弹/回调量</th><th>突破量比</th><th>∞成本</th><th>距∞</th><th>相对大盘</th><th>位置</th><th>K线标注</th>
+  </tr></thead><tbody id="tbS"></tbody></table></div>
+
+  <h3><span class="badge gA">A级</span>重点观察<em id="cntA"></em></h3>
+  <p class="desc">形态清晰、缩量回踩颈线不破，或突破且已在∞成本上方</p>
+  <div class="tw"><table><thead><tr>
+    <th>#</th><th>代码</th><th>名称</th><th>现价</th><th>形态</th><th>状态</th><th>左底</th><th>头部</th><th>右底</th>
+    <th>颈线</th><th>缩量比</th><th>反弹/回调量</th><th>突破量比</th><th>∞成本</th><th>距∞</th><th>相对大盘</th><th>位置</th><th>K线标注</th>
+  </tr></thead><tbody id="tbA"></tbody></table></div>
+
+  <h3><span class="badge gB">B级</span>等待确认<em id="cntB"></em></h3>
+  <p class="desc">形态初步形成 / 突破量能待确认</p>
+  <div class="tw"><table><thead><tr>
+    <th>#</th><th>代码</th><th>名称</th><th>现价</th><th>形态</th><th>状态</th><th>左底</th><th>头部</th><th>右底</th>
+    <th>颈线</th><th>缩量比</th><th>反弹/回调量</th><th>突破量比</th><th>∞成本</th><th>距∞</th><th>相对大盘</th><th>位置</th><th>K线标注</th>
+  </tr></thead><tbody id="tbB"></tbody></table></div>
+
+  <h3><span class="badge gC">C级</span>继续观察<em id="cntC"></em></h3>
+  <p class="desc">低位企稳，形态与量能尚不充分</p>
+  <div class="tw"><table><thead><tr>
+    <th>#</th><th>代码</th><th>名称</th><th>现价</th><th>形态</th><th>状态</th><th>左底</th><th>头部</th><th>右底</th>
+    <th>颈线</th><th>缩量比</th><th>反弹/回调量</th><th>突破量比</th><th>∞成本</th><th>距∞</th><th>相对大盘</th><th>位置</th><th>K线标注</th>
+  </tr></thead><tbody id="tbC"></tbody></table></div>
+
+  <div class="risk">
+    <b>评级与口径说明</b><br>
+    S：形态成立 + 放量突破颈线（≥20日均量1.5倍）+ 站上∞成本 + 强于大盘，优先观察。<br>
+    A：形态清晰且缩量回踩颈线不破，或放量突破且已在∞成本之上，重点观察。<br>
+    B：W底/多重底/头肩底初步形成，或突破量能待确认，等待确认。<br>
+    C：低位企稳，但形态与量能尚不充分，继续观察。放量跌破颈线、结构破坏、持续弱于大盘者直接剔除。<br>
+    <b>∞成本均线</b>为近似值：Σ(前复权收盘价×成交量)/Σ成交量，取可获取历史 K 线上限，与软件商专有算法不等价，仅作位置参考。<br>
+    本页为规则化量化粗筛结果，形态识别存在主观性，假突破普遍存在，不构成任何投资建议，股市有风险，投资需谨慎。
+  </div>
+  <footer id="footer">底部形态选股雷达 V2.0 ｜ 等待运行</footer>
+</div>
+
+
+<script>
+/* ============================================================
+ *  A股低位底部形态选股雷达 V2.0（运行时抓取版）
+ *  数据源：腾讯公开行情（前复权日K + 实时报价）
+ *  口径：成交量 ≠ 主力资金流向；∞成本为历史 VWAP 近似
+ * ============================================================ */
+
+const DEFAULT_POOL = [
+  "600519","601318","600036","601398","600900","600030","000858","000333",
+  "000651","600276","300750","002594","601012","601899","600031","000001",
+  "002415","600887","603259","300059","002475","600585","601668","601988",
+  "601628","600050","601728","600941","000725","002230","300760","603501",
+  "688981","603986","002371","688012","300308","002049","600406","601888",
+  "600309","002714","600690","000568","600809","002304","601225","601857",
+  "600028","601088","000338","600150","002179","600760","600893","000768",
+  "300274","002129","600438","300124","002008","601138","600703","002241",
+  "300433","688111","688036","300014","002460","002466","603799","600111",
+  "000807","601600","600019","000932","601688","601211","000776","600999",
+  "600346","601989","300763","688472","600588","600989","300686","688507",
+  "300363","300539","605488","301413","600584","002271","300408","002049"
+];
+
+const $ = id => document.getElementById(id);
+function normCode(c){
+  c=String(c).trim();
+  if(/^(sh|sz)/i.test(c)) return c.toLowerCase();
+  if(/^6/.test(c)) return "sh"+c;
+  if(/^[03]/.test(c)) return "sz"+c;
+  return "sh"+c;
+}
+function ma(arr,n){ if(arr.length<n) return null; const s=arr.slice(-n); return s.reduce((a,b)=>a+b,0)/n; }
+function fmt(n,d=2){ return (n==null||isNaN(n))?"—":Number(n).toFixed(d); }
+function pct(n){ return (n==null||isNaN(n))?"—":(n*100>=0?"+":"")+(n*100).toFixed(1)+"%"; }
+
+/* ---------- 行情接口 ---------- */
+let N=260;
+const KLINE_URLS=[
+  c=>`https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param=${c},day,,,${N},qfq`,
+  c=>`https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=${c},day,,,${N}`
+];
+function parseKline(code,d){
+  const raw=(d&&(d.qfqday||d.day))||[];
+  return raw.map(k=>({
+    date:k[0],open:+k[1],close:+k[2],high:+k[3],low:+k[4],volume:+k[5],
+    amount:(k[8]!=null&&k[8]!=="")?+k[8]:null
+  })).filter(k=>k.close>0);
+}
+async function fetchKline(code,count=260){
+  N=count; let lastErr=null;
+  for(const mk of KLINE_URLS){
+    try{
+      const r=await fetch(mk(code));
+      if(!r.ok) throw new Error("http "+r.status);
+      const j=await r.json();
+      const arr=parseKline(code,j.data&&j.data[code]);
+      if(arr.length>=40) return arr;
+      throw new Error("数据不足");
+    }catch(e){ lastErr=e; }
+  }
+  throw lastErr||new Error("行情接口不可用");
+}
+async function fetchQuoteName(code){
+  try{
+    const r=await fetch(`https://qt.gtimg.cn/q=${code}`);
+    const buf=await r.arrayBuffer();
+    const t=new TextDecoder("gbk").decode(buf);
+    const m=t.match(/="([^"]*)"/);
+    if(m&&m[1]){ const p=m[1].split("~"); if(p[1]) return p[1]; }
+  }catch(e){}
+  return code;
+}
+
+/* ---------- 全市场海选清单：按成交额降序分页拉取沪深A股 ----------
+ * 剔除北交所、ST/退市、停牌；清单仅作海选范围，成分股以官方指数为准 */
+async function getListPage(page){
+  const url=`https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${page}&num=100&sort=amount&asc=0&node=hs_a`;
+  let lastErr=null;
+  for(let t=0;t<5;t++){
+    try{
+      const r=await fetch(url);
+      if(!r.ok) throw new Error("http "+r.status);
+      const buf=await r.arrayBuffer();
+      const t2=new TextDecoder("gbk").decode(buf);
+      return JSON.parse(t2);
+    }catch(e){ lastErr=e; await new Promise(r=>setTimeout(r,800*(t+1))); }
+  }
+  throw lastErr;
+}
+async function fetchStockList(limit,onPage){
+  const out=[]; let page=1;
+  const maxPage=Math.ceil(limit/100)+2;
+  while(out.length<limit && page<=maxPage){
+    let arr;
+    try{ arr=await getListPage(page); }
+    catch(e){ if(out.length===0) throw e; break; } // 一页都没拿到才抛错；否则用已有部分
+    if(!arr||!arr.length) break;
+    for(const x of arr){
+      const sym=x.symbol||"";
+      if(!/^(sh|sz)/.test(sym)) continue;
+      if(!x.name||/ST|退/.test(x.name)) continue;
+      if(!x.trade||parseFloat(x.trade)<=0) continue;
+      out.push({code:sym,name:x.name});
+      if(out.length>=limit) break;
+    }
+    onPage&&onPage(page,out.length);
+    page++;
+  }
+  return out;
+}
+
+/* ---------- ∞成本均线（近似）：Σ(收盘价×成交量)/Σ成交量 ----------
+ * 不采用成交额字段，避免指数/个股单位口径不一致；与软件商专有算法不等价 */
+function costLine(kl){
+  let sp=0,sv=0;
+  for(const k of kl){ sp+=k.close*k.volume; sv+=k.volume; }
+  return sv>0?sp/sv:null;
+}
+
+/* ---------- 局部低点 ---------- */
+function swingLows(kl,win=5){
+  const lows=[];
+  for(let i=win;i<kl.length-win;i++){
+    const l=kl[i].low; let ok=true;
+    for(let j=1;j<=win;j++){ if(kl[i-j].low<=l||kl[i+j].low<=l){ok=false;break;} }
+    if(ok) lows.push({idx:i,price:l,vol:kl[i].volume,date:kl[i].date});
+  }
+  return lows;
+}
+function necklineFrom(kl,i1,i2){
+  const seg=kl.slice(i1,Math.min(i2+1,kl.length));
+  const highs=seg.map(k=>k.high);
+  return highs.length?Math.max(...highs):null;
+}
+
+/* ---------- 形态识别：收盘 > 颈线×1.01 确认突破；< 颈线×0.97 失效 ---------- */
+function detectPattern(kl,opt){
+  const W=Math.min(opt.window,kl.length-20);
+  const recent=kl.slice(-W), base=kl.length-recent.length;
+  const lows=swingLows(recent,5).map(l=>({...l,idx:l.idx+base}));
+  const res={type:"—",lows:[],head:null,shoulderL:null,shoulderR:null,
+    neck:null,status:"初步形成",statusCls:"sc",invalid:false,brokeOut:false,breakVol:null};
+  if(lows.length<2) return res;
+  const diff=(a,b)=>Math.abs(a-b)/Math.min(a,b);
+  const gapOk=(i,j)=>(j-i)>=opt.gap&&(j-i)<=Math.max(60,opt.window*0.6);
+
+  if(lows.length>=3){
+    for(let i=0;i<=lows.length-3;i++){
+      const L=lows[i],H=lows[i+1],R=lows[i+2];
+      if(!gapOk(L.idx,H.idx)||!gapOk(H.idx,R.idx)) continue;
+      if(H.price<L.price*0.97&&H.price<R.price*0.97&&R.price>=H.price*1.02){
+        res.type="头肩底";res.shoulderL=L;res.head=H;res.shoulderR=R;res.lows=[L,H,R];
+        res.neck=necklineFrom(kl,L.idx,R.idx); break;
+      }
+    }
+  }
+  if(res.type==="—"){
+    const L=lows[lows.length-2],R=lows[lows.length-1];
+    const rightOk=R.price>=L.price*0.99;
+    const volShakeout=L.vol>=R.vol*0.9;
+    if(gapOk(L.idx,R.idx)&&diff(L.price,R.price)<=opt.diff/100&&rightOk&&volShakeout){
+      res.type="W底";res.lows=[L,R];res.shoulderL=L;res.shoulderR=R;
+      res.neck=necklineFrom(kl,L.idx,R.idx);
+    }
+  }
+  if(res.type==="—"&&lows.length>=3){
+    const last=lows.slice(-3);
+    const mn=Math.min(...last.map(x=>x.price)),mx=Math.max(...last.map(x=>x.price));
+    if((mx-mn)/mn<=opt.diff/100&&gapOk(last[0].idx,last[2].idx)){
+      res.type="多重底";res.lows=last;
+      res.neck=necklineFrom(kl,last[0].idx,last[2].idx);
+    }
+  }
+  if(res.type==="—") return res;
+
+  const last=kl[kl.length-1],prev=kl[kl.length-2],neck=res.neck;
+  if(neck){
+    const volMA20=ma(kl.map(k=>k.volume),20);
+    const volRatio=volMA20>0?last.volume/volMA20:null;
+    res.breakVol=volRatio;
+    if(last.close<neck*0.97){
+      res.status="失效";res.statusCls="sc";res.invalid=true;
+    }else if(last.close>neck*1.01&&prev.close<=neck*1.01){
+      const ok=volRatio>=opt.volMul;
+      res.status=ok?"放量突破":"突破(量能不足)";res.statusCls=ok?"sb":"sd";res.brokeOut=true;
+    }else if(last.close>neck){
+      const touched=kl.slice(-10).some(k=>Math.abs(k.close-neck)/neck<=0.025);
+      res.status=touched?"回踩确认":"突破延续";res.statusCls=touched?"sa":"sd";res.brokeOut=true;
+    }else{
+      res.status="初步形成";res.statusCls="sc";
+    }
+  }
+  return res;
+}
+
+/* ---------- 量价分析 ---------- */
+function volumeAnalysis(kl){
+  const last20=kl.slice(-20);
+  const up=last20.filter(k=>k.close>=k.open),dn=last20.filter(k=>k.close<k.open);
+  const avgUp=up.length?up.reduce((a,k)=>a+k.volume,0)/up.length:null;
+  const avgDn=dn.length?dn.reduce((a,k)=>a+k.volume,0)/dn.length:null;
+  const recent=ma(kl.slice(-10).map(k=>k.volume),10);
+  const before=ma(kl.slice(-30,-10).map(k=>k.volume),20);
+  const shrinkRatio=(before&&recent!=null)?recent/before:null;
+  const volMA20=ma(kl.map(k=>k.volume),20);
+  const lowIdx=kl.reduce((mi,k,i)=>k.low<kl[mi].low?i:mi,0);
+  const reb=kl.slice(lowIdx);
+  const avgReb=reb.length?reb.reduce((a,k)=>a+k.volume,0)/reb.length:null;
+  const reboundMul=(volMA20&&avgReb)?avgReb/volMA20:null;
+  return {shrinkRatio,reboundVsDown:(avgUp&&avgDn)?avgUp/avgDn:null,reboundMul,volMA20};
+}
+
+function strength(sk,ik){
+  if(!sk||sk.length<21||!ik||ik.length<21) return null;
+  const sr=sk[sk.length-1].close/sk[sk.length-21].close-1;
+  const ir=ik[ik.length-1].close/ik[ik.length-21].close-1;
+  return sr-ir;
+}
+
+/* ---------- 评级 ---------- */
+function grade(pat,vol,cost,close,relStr,opt,dd){
+  if(pat.invalid) return "X";
+  const aboveCost=cost&&close>=cost;
+  const volOk=(vol.reboundMul!=null&&vol.reboundMul>=1.2);
+  const weak=(relStr!=null&&relStr<-0.03);
+  if(weak) return "X";
+  let g;
+  if(pat.brokeOut&&pat.status==="放量突破"&&pat.breakVol>=opt.volMul&&aboveCost) g="S";
+  else if(pat.brokeOut&&(pat.status==="回踩确认"||pat.status==="突破延续")&&aboveCost) g="A";
+  else if(volOk&&pat.type!=="—") g="B";
+  else g="C";
+  const rank={S:0,A:1,B:2,C:3}; let cap=0;
+  if(dd!=null&&dd>-0.05) cap=Math.max(cap,3);
+  if(vol.shrinkRatio!=null&&vol.shrinkRatio>1.3) cap=Math.max(cap,2);
+  if(vol.reboundVsDown!=null&&vol.reboundVsDown<1) cap=Math.max(cap,3);
+  if(rank[g]<cap) g=Object.keys(rank)[cap];
+  return g;
+}
+
+/* ---------- SVG 迷你标注图 ---------- */
+function miniSVG(kl,pat,cost){
+  const d=kl.slice(-60);
+  if(!d.length) return "";
+  const w=230,h=72,pad=4;
+  let hi=Math.max(...d.map(k=>k.high)),lo=Math.min(...d.map(k=>k.low));
+  if(pat.neck){hi=Math.max(hi,pat.neck);lo=Math.min(lo,pat.neck);}
+  if(cost){hi=Math.max(hi,cost);lo=Math.min(lo,cost);}
+  if(hi===lo){hi=lo*1.01;}
+  const X=i=>pad+i*((w-pad*2)/(d.length-1||1));
+  const Y=v=>h-pad-(v-lo)/(hi-lo)*(h-pad*2);
+  const pts=d.map((k,i)=>`${X(i).toFixed(1)},${Y(k.close).toFixed(1)}`).join(" ");
+  let lines="",dots="";
+  if(pat.neck) lines+=`<line x1="${pad}" y1="${Y(pat.neck).toFixed(1)}" x2="${w-pad}" y2="${Y(pat.neck).toFixed(1)}" stroke="#4a8cff" stroke-width="1" stroke-dasharray="4 3" opacity=".85"/>`;
+  if(cost) lines+=`<line x1="${pad}" y1="${Y(cost).toFixed(1)}" x2="${w-pad}" y2="${Y(cost).toFixed(1)}" stroke="#c8a24a" stroke-width="1" stroke-dasharray="2 3" opacity=".8"/>`;
+  const base=kl.length-d.length;
+  pat.lows.forEach(l=>{
+    const i=l.idx-base; if(i<0||i>=d.length) return;
+    dots+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(l.price).toFixed(1)}" r="2.4" fill="#ff6b6b"/>`;
+  });
+  dots+=`<circle cx="${(w-pad).toFixed(1)}" cy="${Y(d[d.length-1].close).toFixed(1)}" r="2" fill="#4ec98a"/>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block"><polyline points="${pts}" fill="none" stroke="#8b919d" stroke-width="1.2"/>${lines}${dots}</svg>`;
+}
+
+/* ---------- 单票分析 ---------- */
+async function analyzeOne(code,idxK,opt,presetName){
+  const kl=await fetchKline(code);
+  if(kl.length<40) throw new Error("K线不足");
+  const name=presetName||await fetchQuoteName(code);
+  const pat=detectPattern(kl,opt);
+  const vol=volumeAnalysis(kl);
+  const cost=costLine(kl);
+  const last=kl[kl.length-1];
+  const chg=last.close/kl[kl.length-2].close-1;
+  const rel=strength(kl,idxK);
+  const win=kl.slice(-opt.window);
+  const highMax=Math.max(...win.map(k=>k.high));
+  const lowMin=Math.min(...win.map(k=>k.low));
+  const dd=highMax>0?last.close/highMax-1:null;
+  const pos=highMax>lowMin?(last.close-lowMin)/(highMax-lowMin):null;
+  const r60=kl.length>60?last.close/kl[kl.length-61].close-1:null;
+  const bear=(cost&&last.close<cost&&r60!=null&&r60<-0.10);
+  if(pat.type==="—") return {code,name,bear,kl,cost,price:last.close,chg,rel};
+  const g=grade(pat,vol,cost,last.close,rel,opt,dd);
+  const low1=pat.shoulderL?pat.shoulderL.price:(pat.lows[0]?pat.lows[0].price:null);
+  const head=pat.head?pat.head.price:(pat.type==="多重底"&&pat.lows[1]?pat.lows[1].price:null);
+  const low2=pat.shoulderR?pat.shoulderR.price:(pat.lows[pat.lows.length-1]?pat.lows[pat.lows.length-1].price:null);
+  return {
+    code,name,bear,kl,cost,price:last.close,chg,rel,grade:g,pat,vol,
+    low1,head,low2,neck:pat.neck,shrinkRatio:vol.shrinkRatio,
+    rebDn:vol.reboundVsDown,breakVol:pat.breakVol,
+    distCost:cost?last.close/cost-1:null,pos
+  };
+}
+
+function rowHtml(r,i){
+  const relTxt=r.rel==null?"—":(r.rel>=0?`<span class="up">${pct(r.rel)}</span>`:`<span class="dn">${pct(r.rel)}</span>`);
+  const distTxt=r.distCost==null?"—":(r.distCost>=0?`<span class="up">${pct(r.distCost)}</span>`:`<span class="dn">${pct(r.distCost)}</span>`);
+  return `<tr>
+    <td><span>${i}</span></td>
+    <td><span>${r.code.replace(/^(sh|sz)/,"")}</span></td>
+    <td><span class="nm">${r.name}</span></td>
+    <td><span>${fmt(r.price)}</span><span class="pc">${pct(r.chg)}</span></td>
+    <td><span>${r.pat.type}</span></td>
+    <td><span class="st ${r.pat.statusCls}" data-status="${r.pat.status}">${r.pat.status}</span></td>
+    <td><span class="lw">${fmt(r.low1)}</span></td>
+    <td><span class="lw">${r.head!=null?fmt(r.head):"—"}</span></td>
+    <td><span class="lw">${fmt(r.low2)}</span></td>
+    <td><span class="neck">${fmt(r.neck)}</span></td>
+    <td><span>${fmt(r.shrinkRatio)}</span></td>
+    <td><span>${r.rebDn!=null?fmt(r.rebDn):"—"}</span></td>
+    <td><span>${fmt(r.breakVol)}</span></td>
+    <td><span>${fmt(r.cost)}</span></td>
+    <td>${distTxt}</td>
+    <td>${relTxt}</td>
+    <td><span>${fmt(r.pos)}</span></td>
+    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost)}</span></td>
+  </tr>`;
+}
+const STATUS_ORDER=["放量突破","回踩确认","突破延续","初步形成","突破(量能不足)"];
+let allResults=[], statusFilter=null;
+let scanning=false, abortFlag=false, scanToken=0;
+
+function currentList(){
+  if(!statusFilter) return allResults;
+  return allResults.filter(r=>r.pat.status===statusFilter);
+}
+function renderTables(){
+  const list=currentList();
+  const groups={S:[],A:[],B:[],C:[]};
+  list.forEach(r=>groups[r.grade].push(r));
+  const map={tbS:"S",tbA:"A",tbB:"B",tbC:"C"};
+  for(const tb in map){
+    const arr=groups[map[tb]];
+    $(tb).innerHTML=arr.length
+      ? arr.map((r,i)=>rowHtml(r,i+1)).join("")
+      : `<tr><td colspan="18" class="empty">${statusFilter?"该状态下暂无标的":"暂无入选标的"}</td></tr>`;
+  }
+  $("cntS").textContent=` ${groups.S.length} 只`;
+  $("cntA").textContent=` ${groups.A.length} 只`;
+  $("cntB").textContent=` ${groups.B.length} 只`;
+  $("cntC").textContent=` ${groups.C.length} 只`;
+  buildChips();
+}
+function buildChips(){
+  const counts={};
+  allResults.forEach(r=>{ counts[r.pat.status]=(counts[r.pat.status]||0)+1; });
+  const present=STATUS_ORDER.filter(s=>counts[s]);
+  const chips=["全部",...present];
+  $("statusBar").innerHTML=chips.map(s=>{
+    const n=s==="全部"?allResults.length:(counts[s]||0);
+    const on=(s==="全部"&&!statusFilter)||statusFilter===s;
+    return `<button class="chip ${on?"on":""}" data-s="${s}">${s}<span class="n">${n}</span></button>`;
+  }).join("");
+  $("statusBar").querySelectorAll(".chip").forEach(b=>{
+    b.onclick=()=>{ statusFilter=b.dataset.s==="全部"?null:b.dataset.s; renderTables(); };
+  });
+}
+/* 点击表格内状态标签，按该状态过滤 */
+document.addEventListener("click",e=>{
+  const st=e.target.closest("td .st");
+  if(st){ statusFilter=st.dataset.status; renderTables(); }
+});
+
+async function analyzeMarket(){
+  const idx=await fetchKline("sh000001",260);
+  const last=idx[idx.length-1],cost=costLine(idx);
+  const above=last.close>=cost;
+  const r20=last.close/idx[idx.length-21].close-1;
+  let state=r20>0.05?"反弹":(r20<-0.05?"走弱":"震荡");
+  if(above&&r20>0) state="反转倾向";
+  $("stIdx").textContent=fmt(last.close);
+  $("stCost").textContent=fmt(cost);
+  const dist=cost?last.close/cost-1:null;
+  const distEl=$("stDist");
+  distEl.textContent=pct(dist);
+  distEl.className="v "+(above?"grn":"red");
+  $("stState").textContent=above?state:`${state}（指数仍在∞成本下方）`;
+  return idx;
+}
+
+let poolEls=[];
+function renderPool(pool){
+  poolEls=pool.map((p,i)=>{
+    const el=document.createElement("span");
+    el.className="pitem"; el.id="pi-"+i;
+    el.innerHTML=`<span class="pcode">${p.code.replace(/^(sh|sz)/,"")}</span><span class="pname">${p.name||""}</span><em class="pstate st-pending">待扫</em>`;
+    return el;
+  });
+  $("poolList").innerHTML="";
+  poolEls.forEach(el=>$("poolList").appendChild(el));
+  refreshPoolSummary(0,{S:0,A:0,B:0,C:0,X:0,err:0});
+}
+function setItem(i,state,grade){
+  const el=poolEls[i]; if(!el) return;
+  const st=el.querySelector(".pstate");
+  el.classList.toggle("on",state==="run");
+  if(state==="run"){ st.className="pstate st-run"; st.textContent="扫描中"; }
+  else if(state==="grade"){ st.className="pstate badge g"+grade; st.textContent=grade; }
+  else if(state==="x"){ st.className="pstate st-x"; st.textContent="排除"; }
+  else if(state==="err"){ st.className="pstate st-err"; st.textContent="失败"; }
+}
+function refreshPoolSummary(done,cnt){
+  $("poolSummary").textContent=`海选池清单（${poolEls.length} 只）｜ 已扫 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}`;
+}
+
+async function scan(){
+  if(scanning){
+    if(!confirm("海选进行中，您确定要停止吗？")) return;
+    abortFlag=true;            // 通知旧任务停止领取新标的
+  }
+  scanning=true; abortFlag=false;
+  const myToken=++scanToken;
+  $("btnScan").textContent="海选进行中…";
+  const opt={diff:3,volMul:1.5,window:120,gap:10};
+  const size=Math.max(50, +$("poolSize").value||2000);
+  const raw=$("codeInput").value.trim();
+  let pool=[];
+  $("bar").style.width="0%";
+  let idxK;
+  try{ idxK=await analyzeMarket(); }catch(e){ scanning=false; $("meta").textContent="指数加载失败，请稍后重试"; return; }
+  if(myToken!==scanToken) return;   // 等待指数期间已被新一轮取代
+
+  let usedFallback=false;
+  if(raw){
+    const codes=[...new Set(raw.split(/[\s,，;；]+/).filter(Boolean).map(normCode))];
+    pool=codes.map(c=>({code:c,name:null}));
+    $("meta").textContent=`自选股 ${pool.length} 只，开始扫描…`;
+  }else{
+    try{
+      $("meta").textContent=`正在拉取全市场清单（成交额前 ${size} 只）…`;
+      pool=await fetchStockList(size,(page,n)=>{
+        $("meta").textContent=`拉取清单中… 第 ${page} 页，已选 ${n} 只`;
+      });
+    }catch(e){
+      pool=DEFAULT_POOL.map(c=>({code:normCode(c),name:null}));
+      usedFallback=true;
+      $("meta").textContent=`清单接口不可用，回退内置样本池 ${pool.length} 只`;
+    }
+  }
+  if(myToken!==scanToken) return;   // 拉清单期间已被新一轮取代
+  renderPool(pool);
+  $("poolBox").open=true;
+
+  const picked={S:[],A:[],B:[],C:[]}; const cnt={S:0,A:0,B:0,C:0,X:0,err:0};
+  let bear=0,errors=0,done=0;
+  const CONC=5; let ci=0;
+  async function worker(){
+    while(ci<pool.length && !abortFlag && myToken===scanToken){
+      const my=ci; const item=pool[ci++];
+      setItem(my,"run");
+      try{
+        const r=await analyzeOne(item.code,idxK,opt,item.name);
+        if(myToken!==scanToken) return;
+        if(r.bear) bear++;
+        if(r.grade&&r.grade!=="X"){ picked[r.grade].push(r); cnt[r.grade]++; setItem(my,"grade",r.grade); }
+        else { cnt.X++; setItem(my,"x"); }
+      }catch(e){
+        if(myToken!==scanToken) return;
+        errors++; cnt.err++; setItem(my,"err");
+      }
+      done++;
+      $("bar").style.width=(done/pool.length*100)+"%";
+      refreshPoolSummary(done,cnt);
+      if(done%20===0) $("meta").textContent=`扫描中 ${done}/${pool.length}…`;
+    }
+  }
+  await Promise.all(Array.from({length:CONC},worker));
+  if(myToken!==scanToken) return;   // 已被新一轮海选取代，不刷新结果区
+  scanning=false;
+
+  allResults=[...picked.S,...picked.A,...picked.B,...picked.C];
+  statusFilter=null;
+  renderTables();
+  $("stBear").textContent=bear;
+  $("stPick").textContent=allResults.length;
+  const now=new Date();
+  const ts=now.toLocaleString("zh-CN",{hour12:false});
+  $("meta").textContent=`数据日期 ${idxK[idxK.length-1].date} ｜ 运行 ${ts} ｜ 腾讯前复权日K ｜ ${usedFallback?"内置样本池兜底":"海选"} ${pool.length} 只${errors?`，失败 ${errors}`:""}`;
+  $("footer").textContent=`底部形态选股雷达 V2.0 ｜ ${ts} ｜ 规则化量化粗筛，不构成投资建议`;
+  $("btnScan").textContent="开始海选";
+}
+
+$("btnScan").onclick=scan;
+</script></body></html>
