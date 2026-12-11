@@ -98,6 +98,30 @@ th{background:#edf4fc;color:#45627f}tr:hover td{background:#f5f9ff}
 .empty{background:#f8fbff;border:1px dashed #cfdae8;color:#71869d}
 .risk{background:#fff6f0;border:1px solid #f0c9b9;color:#88553d}
 footer{color:#71869d}
+.stock-open{border:0;background:transparent;color:#2878c8;font:inherit;font-weight:700;cursor:pointer;padding:2px 4px;border-radius:4px}
+.stock-open:hover{background:#e7f1ff;color:#d9364f;text-decoration:underline}
+.chart{cursor:pointer;border-radius:5px;padding:2px}.chart:hover{background:#edf5ff;outline:1px solid #9fc4ed}
+#stockModal{display:none;position:fixed;inset:0;z-index:30;background:rgba(21,43,68,.48);padding:20px;overflow:auto}
+#stockModal.show{display:block}
+.stock-dialog{max-width:1120px;margin:3vh auto;background:#fff;border:1px solid #c8d9eb;border-radius:14px;box-shadow:0 18px 60px rgba(24,60,100,.25);padding:18px}
+.stock-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #e3edf7;padding-bottom:12px}
+.stock-head h2{font-size:18px;color:#174f88;margin:0}
+.stock-close{border:1px solid #c8d9eb;background:#f4f8fd;color:#45627f;border-radius:7px;padding:7px 12px;cursor:pointer}
+.stock-sub{color:#66809c;font-size:12px;margin:10px 0}
+.stock-chart-wrap{width:100%;overflow-x:auto;border:1px solid #e1eaf4;border-radius:9px;background:#fbfdff;padding:8px}
+.stock-chart-wrap svg{display:block;min-width:760px;width:100%;height:auto}
+.stock-legend{display:flex;gap:14px;flex-wrap:wrap;color:#58728e;font-size:12px;margin:10px 0}
+.stock-legend span{display:inline-flex;align-items:center;gap:5px}
+.stock-legend i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.stock-table-wrap{max-height:300px;overflow:auto;border:1px solid #d5e3f2;border-radius:8px}
+.stock-table{min-width:720px;width:100%;font-size:12px}
+.stock-table th{position:sticky;top:0;background:#edf4fc;color:#45627f}
+.stock-table td,.stock-table th{padding:8px 10px;border-bottom:1px solid #e6edf5;text-align:center}
+.rating-pill{display:inline-block;min-width:24px;padding:2px 6px;border-radius:12px;font-weight:700}
+.rating-S{background:#ffe8ec;color:#c62843}.rating-A{background:#fff0df;color:#a85a0b}
+.rating-B{background:#e7f1ff;color:#1766ad}.rating-C{background:#eef2f7;color:#65758b}
+.rating-X{background:#fce7e7;color:#a12626}
+@media(max-width:700px){#stockModal{padding:8px}.stock-dialog{padding:12px;margin:1vh auto}.stock-head h2{font-size:15px}}
 </style></head>
 <body>
 
@@ -176,6 +200,22 @@ footer{color:#71869d}
     C：低位企稳，但形态与量能尚不充分，继续观察。放量跌破颈线、结构破坏、持续弱于大盘者直接剔除。<br>
     <b>∞成本均线</b>为近似值：Σ(前复权收盘价×成交量)/Σ成交量，取可获取历史 K 线上限，与软件商专有算法不等价，仅作位置参考。<br>
     本页为规则化量化粗筛结果，形态识别存在主观性，假突破普遍存在，不构成任何投资建议，股市有风险，投资需谨慎。
+  </div>
+  <div id="stockModal" aria-hidden="true">
+    <section class="stock-dialog" role="dialog" aria-modal="true" aria-labelledby="stockModalTitle">
+      <div class="stock-head"><h2 id="stockModalTitle">个股K线评级</h2><button class="stock-close" id="stockModalClose">关闭 ✕</button></div>
+      <div class="stock-sub" id="stockModalSub"></div>
+      <div class="stock-chart-wrap" id="stockDetailChart"></div>
+      <div class="stock-legend">
+        <span><i style="background:#d9364f"></i>S 优先观察</span>
+        <span><i style="background:#e58a24"></i>A 重点观察</span>
+        <span><i style="background:#2878c8"></i>B 等待确认</span>
+        <span><i style="background:#718096"></i>C 继续观察</span>
+        <span><i style="background:#a12626"></i>X 剔除</span>
+      </div>
+      <div class="stock-table-wrap"><table class="stock-table"><thead><tr><th>交易日期</th><th>开盘</th><th>最高</th><th>最低</th><th>收盘</th><th>涨跌幅</th><th>当日评级</th></tr></thead><tbody id="stockDailyRows"></tbody></table></div>
+      <div class="stock-sub">评级按每个交易日收盘后独立回算，仅使用该日及之前的数据；历史评级为规则回算结果，不代表当时实际发布的信号。</div>
+    </section>
   </div>
   <footer id="footer">底部形态选股雷达 V2.0 ｜ 等待运行</footer>
 </div>
@@ -490,7 +530,7 @@ async function analyzeOne(code,idxK,opt,presetName,endDate){
     const histHigh=Math.max(...histWin.map(k=>k.high));
     const histDd=histHigh>0?histClose/histHigh-1:null;
     const histGrade=grade(histPat,histVol,histCost,histClose,histRel,opt,histDd);
-    if(["S","A","B","C"].includes(histGrade)) ratingMarks.push({date:day.date,grade:histGrade});
+    ratingMarks.push({date:day.date,grade:histGrade||"X"});
   }
   if(pat.type==="—") return {code,name,bear,kl,cost,price:last.close,chg,rel,ratingMarks};
   const g=grade(pat,vol,cost,last.close,rel,opt,dd);
@@ -510,8 +550,8 @@ function rowHtml(r,i){
   const distTxt=r.distCost==null?"—":(r.distCost>=0?`<span class="up">${pct(r.distCost)}</span>`:`<span class="dn">${pct(r.distCost)}</span>`);
   return `<tr>
     <td><span>${i}</span></td>
-    <td><span>${r.code.replace(/^(sh|sz)/,"")}</span></td>
-    <td><span class="nm">${r.name}</span></td>
+    <td><button class="stock-open" data-code="${r.code}">${r.code.replace(/^(sh|sz)/,"")}</button></td>
+    <td><button class="stock-open" data-code="${r.code}">${r.name}</button></td>
     <td><span>${fmt(r.price)}</span><span class="pc">${pct(r.chg)}</span></td>
     <td><span>${r.pat.type}</span></td>
     <td><span class="st ${r.pat.statusCls}" data-status="${r.pat.status}">${r.pat.status}</span></td>
@@ -526,9 +566,61 @@ function rowHtml(r,i){
     <td>${distTxt}</td>
     <td>${relTxt}</td>
     <td><span>${fmt(r.pos)}</span></td>
-    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
+    <td><span class="chart" data-code="${r.code}" title="点击查看近30个交易日K线及每天评级">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
   </tr>`;
 }
+function ratingColor(g){return ({S:"#d9364f",A:"#e58a24",B:"#2878c8",C:"#718096",X:"#a12626"})[g]||"#718096";}
+function ratingName(g){return ({S:"优先观察",A:"重点观察",B:"等待确认",C:"继续观察",X:"剔除"})[g]||"无评级";}
+function detailCandleSVG(r){
+  const days=r.kl.slice(-30),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  const w=960,h=360,left=62,right=18,top=24,bottom=44,plotH=h-top-bottom,plotW=w-left-right;
+  const hi=Math.max(...days.map(k=>k.high)),lo=Math.min(...days.map(k=>k.low));
+  const span=(hi-lo)||Math.max(1,hi*.01),y=v=>top+(hi-v)/span*plotH;
+  const step=plotW/days.length,bodyW=Math.min(14,step*.48);
+  let grid="",candles="",labels="";
+  for(let n=0;n<=4;n++){
+    const val=hi-span*n/4,yy=y(val);
+    grid+=`<line x1="${left}" y1="${yy.toFixed(1)}" x2="${w-right}" y2="${yy.toFixed(1)}" stroke="#e5edf6" stroke-width="1"/><text x="${left-8}" y="${(yy+4).toFixed(1)}" text-anchor="end" font-size="11" fill="#71869d">${val.toFixed(2)}</text>`;
+  }
+  days.forEach((k,i)=>{
+    const x=left+step*(i+.5),up=k.close>=k.open,color=up?"#d9364f":"#16875a";
+    const yO=y(k.open),yC=y(k.close),yH=y(k.high),yL=y(k.low);
+    const bh=Math.max(1.5,Math.abs(yC-yO));
+    candles+=`<line x1="${x.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${x.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${color}" stroke-width="1.4"/><rect x="${(x-bodyW/2).toFixed(1)}" y="${Math.min(yO,yC).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${color}" stroke="${color}"/>`;
+    const g=marks.get(k.date)||"—";
+    if(g!=="—"){
+      const cy=Math.max(top+9,Math.min(h-bottom-9,y(k.close)-11));
+      candles+=`<line x1="${x.toFixed(1)}" y1="${y(k.close).toFixed(1)}" x2="${x.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${ratingColor(g)}" stroke-width="1" stroke-dasharray="2 2"/><circle cx="${x.toFixed(1)}" cy="${cy.toFixed(1)}" r="8" fill="${ratingColor(g)}" stroke="#fff" stroke-width="1.2"/><text x="${x.toFixed(1)}" y="${(cy+3).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="700" fill="#fff">${g}</text><title>${k.date} 收盘价 ${k.close}，评级 ${g}（${ratingName(g)}）</title>`;
+    }
+    if(i===0||i===days.length-1||i%5===0) labels+=`<text x="${x.toFixed(1)}" y="${h-15}" text-anchor="middle" font-size="10" fill="#71869d">${k.date.slice(5)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}最近30个交易日K线及逐日评级"><title>${r.name}（${r.code}）最近30个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
+}
+function openStockDetail(r){
+  const days=r.kl.slice(-30),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜近30个交易日K线评级`;
+  $("stockModalSub").textContent=`收盘价 ${fmt(r.price)} ｜ 当前评级 ${r.grade||"—"} ｜ 每个圆圈对应当天收盘价位置`;
+  $("stockDetailChart").innerHTML=detailCandleSVG(r);
+  $("stockDailyRows").innerHTML=[...days].reverse().map((k,i)=>{
+    const prev=days[days.length-1-i-1],chg=prev?k.close/prev.close-1:null,g=marks.get(k.date)||"—";
+    return `<tr><td>${k.date}</td><td>${fmt(k.open)}</td><td>${fmt(k.high)}</td><td>${fmt(k.low)}</td><td>${fmt(k.close)}</td><td>${chg==null?"—":pct(chg)}</td><td><span class="rating-pill rating-${g}">${g==="X"?"X（剔除）":g==="—"?"—":g}</span></td></tr>`;
+  }).join("");
+  $("stockModal").classList.add("show");
+  $("stockModal").setAttribute("aria-hidden","false");
+  document.body.style.overflow="hidden";
+}
+function closeStockDetail(){
+  $("stockModal").classList.remove("show");
+  $("stockModal").setAttribute("aria-hidden","true");
+  document.body.style.overflow="";
+}
+document.addEventListener("click",e=>{
+  const open=e.target.closest("[data-code].stock-open,.chart[data-code]");
+  if(open){const r=allResults.find(x=>x.code===open.dataset.code);if(r)openStockDetail(r);return;}
+  if(e.target.id==="stockModalClose"||e.target.id==="stockModal") closeStockDetail();
+});
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeStockDetail();});
+
 const STATUS_ORDER=["放量突破","回踩确认","突破延续","初步形成","突破(量能不足)"];
 let allResults=[], statusFilter=null;
 let scanning=false, abortFlag=false, scanToken=0;
