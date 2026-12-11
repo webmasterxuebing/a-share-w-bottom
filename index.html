@@ -421,7 +421,7 @@ function grade(pat,vol,cost,close,relStr,opt,dd){
 }
 
 /* ---------- SVG 迷你标注图 ---------- */
-function miniSVG(kl,pat,cost){
+function miniSVG(kl,pat,cost,grade){
   const d=kl.slice(-60);
   if(!d.length) return "";
   const w=230,h=72,pad=4;
@@ -440,8 +440,14 @@ function miniSVG(kl,pat,cost){
     const i=l.idx-base; if(i<0||i>=d.length) return;
     dots+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(l.price).toFixed(1)}" r="2.4" fill="#ff6b6b"/>`;
   });
-  dots+=`<circle cx="${(w-pad).toFixed(1)}" cy="${Y(d[d.length-1].close).toFixed(1)}" r="2" fill="#4ec98a"/>`;
-  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block"><polyline points="${pts}" fill="none" stroke="#8b919d" stroke-width="1.2"/>${lines}${dots}</svg>`;
+  const last=d[d.length-1],lastX=X(d.length-1),lastY=Y(last.close);
+  const gradeColors={S:"#d9364f",A:"#e58a24",B:"#2878c8",C:"#718096"};
+  const gradeColor=gradeColors[grade]||"#718096";
+  const markerY=Math.max(9,Math.min(h-9,lastY-9));
+  dots+=`<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${lastX.toFixed(1)}" y2="${markerY.toFixed(1)}" stroke="${gradeColor}" stroke-width="1" stroke-dasharray="2 2"/>`;
+  dots+=`<circle cx="${lastX.toFixed(1)}" cy="${markerY.toFixed(1)}" r="8" fill="${gradeColor}" stroke="#fff" stroke-width="1.5"/>`;
+  dots+=`<text x="${lastX.toFixed(1)}" y="${(markerY+3.1).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="700" fill="#fff">${grade||"—"}</text>`;
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block;overflow:visible" role="img" aria-label="${last.date}收盘价${last.close}，评级${grade||"无"}"><title>${last.date} 收盘价：${last.close}；评级：${grade||"无"}</title><polyline points="${pts}" fill="none" stroke="#8b919d" stroke-width="1.2"/>${lines}${dots}</svg>`;
 }
 
 /* ---------- 单票分析 ---------- */
@@ -497,7 +503,7 @@ function rowHtml(r,i){
     <td>${distTxt}</td>
     <td>${relTxt}</td>
     <td><span>${fmt(r.pos)}</span></td>
-    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost)}</span></td>
+    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost,r.grade)}</span></td>
   </tr>`;
 }
 const STATUS_ORDER=["放量突破","回踩确认","突破延续","初步形成","突破(量能不足)"];
