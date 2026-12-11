@@ -493,10 +493,11 @@ function miniSVG(kl,pat,cost,grade,ratingMarks=[]){
 
 /* ---------- 单票分析 ---------- */
 async function analyzeOne(code,idxK,idxTimeline,opt,presetName,endDate){
-  const [kl,latestKl]=await Promise.all([
-    fetchKline(code,260,endDate),
-    fetchKline(code,800,localDateString())
-  ]);
+  const latestKl=await fetchKline(code,800,localDateString());
+  let kl=latestKl.filter(k=>k.date<=endDate);
+  if(kl.length<40 || kl[kl.length-1].date!==idxK[idxK.length-1].date){
+    kl=await fetchKline(code,260,endDate);
+  }
   if(kl.length<40) throw new Error("K线不足");
   if(kl[kl.length-1].date!==idxK[idxK.length-1].date) throw new Error("该交易日无有效收盘数据（可能停牌或上市时间不足）");
   const scanDate=kl[kl.length-1].date;
