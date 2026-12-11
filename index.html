@@ -256,11 +256,9 @@ function fmt(n,d=2){ return (n==null||isNaN(n))?"—":Number(n).toFixed(d); }
 function pct(n){ return (n==null||isNaN(n))?"—":(n*100>=0?"+":"")+(n*100).toFixed(1)+"%"; }
 
 /* ---------- 行情接口 ---------- */
-let N=260;
-let selectedEndDate="";
 const KLINE_URLS=[
-  c=>`https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param=${c},day,,${selectedEndDate},${N},qfq`,
-  c=>`https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=${c},day,,${selectedEndDate},${N}`
+  (c,count,endDate)=>`https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param=${c},day,,${endDate},${count},qfq`,
+  (c,count,endDate)=>`https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=${c},day,,${endDate},${count}`
 ];
 function parseKline(code,d){
   const raw=(d&&(d.qfqday||d.day))||[];
@@ -269,11 +267,11 @@ function parseKline(code,d){
     amount:(k[8]!=null&&k[8]!=="")?+k[8]:null
   })).filter(k=>k.close>0);
 }
-async function fetchKline(code,count=260,endDate=selectedEndDate){
-  N=count; selectedEndDate=endDate||selectedEndDate; let lastErr=null;
+async function fetchKline(code,count=260,endDate=localDateString()){
+  let lastErr=null;
   for(const mk of KLINE_URLS){
     try{
-      const r=await fetch(mk(code));
+      const r=await fetch(mk(code,count,endDate));
       if(!r.ok) throw new Error("http "+r.status);
       const j=await r.json();
       const arr=parseKline(code,j.data&&j.data[code]).filter(k=>!endDate||k.date<=endDate);
@@ -494,10 +492,21 @@ function miniSVG(kl,pat,cost,grade,ratingMarks=[]){
 }
 
 /* ---------- 单票分析 ---------- */
-async function analyzeOne(code,idxK,opt,presetName,endDate){
-  const kl=await fetchKline(code,260,endDate);
+async function analyzeOne(code,idxK,idxTimeline,opt,presetName,endDate){
+  const [kl,latestKl]=await Promise.all([
+    fetchKline(code,260,endDate),
+    fetchKline(code,800,localDateString())
+  ]);
   if(kl.length<40) throw new Error("K线不足");
   if(kl[kl.length-1].date!==idxK[idxK.length-1].date) throw new Error("该交易日无有效收盘数据（可能停牌或上市时间不足）");
+  const scanDate=kl[kl.length-1].date;
+  const merged=new Map();
+  kl.forEach(k=>merged.set(k.date,k));
+  latestKl.filter(k=>k.date>scanDate).forEach(k=>merged.set(k.date,k));
+  const allKl=[...merged.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const center=allKl.findIndex(k=>k.date===scanDate);
+  const detailAvailable=center>=30 && allKl.length-center-1>=30;
+  const displayKl=detailAvailable?allKl.slice(center-30,center+31):[];
   const name=presetName||await fetchQuoteName(code);
   const pat=detectPattern(kl,opt);
   const vol=volumeAnalysis(kl);
@@ -512,15 +521,16 @@ async function analyzeOne(code,idxK,opt,presetName,endDate){
   const pos=highMax>lowMin?(last.close-lowMin)/(highMax-lowMin):null;
   const r60=kl.length>60?last.close/kl[kl.length-61].close-1:null;
   const bear=(cost&&last.close<cost&&r60!=null&&r60<-0.10);
-  // 对图中最近60个交易日逐日回看：每个交易日只使用当日及之前的K线和指数数据。
-  const idxByDate=new Map(idxK.map((k,i)=>[k.date,i]));
+  // 详情窗口以选定交易日为中心，前后各30个交易日；逐日回算严格不使用未来数据。
+  const idxByDate=new Map(idxTimeline.map((k,i)=>[k.date,i]));
   const ratingMarks=[];
-  const start=Math.max(39,kl.length-60);
-  for(let i=start;i<kl.length;i++){
-    const day=kl[i],idxEnd=idxByDate.get(day.date);
-    if(idxEnd==null) continue;
-    const hist=kl.slice(0,i+1);
-    const histIdx=idxK.slice(0,idxEnd+1);
+  if(detailAvailable){
+    for(const day of displayKl){
+      const i=allKl.findIndex(k=>k.date===day.date);
+      const idxEnd=idxByDate.get(day.date);
+      if(idxEnd==null) continue;
+      const hist=allKl.slice(0,i+1);
+      const histIdx=idxTimeline.slice(0,idxEnd+1);
     const histPat=detectPattern(hist,opt);
     const histVol=volumeAnalysis(hist);
     const histCost=costLine(hist);
@@ -530,15 +540,16 @@ async function analyzeOne(code,idxK,opt,presetName,endDate){
     const histHigh=Math.max(...histWin.map(k=>k.high));
     const histDd=histHigh>0?histClose/histHigh-1:null;
     const histGrade=grade(histPat,histVol,histCost,histClose,histRel,opt,histDd);
-    ratingMarks.push({date:day.date,grade:histGrade||"X"});
+      ratingMarks.push({date:day.date,grade:histGrade||"X"});
+    }
   }
-  if(pat.type==="—") return {code,name,bear,kl,cost,price:last.close,chg,rel,ratingMarks};
+  if(pat.type==="—") return {code,name,bear,kl,displayKl,detailAvailable,scanDate,cost,price:last.close,chg,rel,ratingMarks};
   const g=grade(pat,vol,cost,last.close,rel,opt,dd);
   const low1=pat.shoulderL?pat.shoulderL.price:(pat.lows[0]?pat.lows[0].price:null);
   const head=pat.head?pat.head.price:(pat.type==="多重底"&&pat.lows[1]?pat.lows[1].price:null);
   const low2=pat.shoulderR?pat.shoulderR.price:(pat.lows[pat.lows.length-1]?pat.lows[pat.lows.length-1].price:null);
   return {
-    code,name,bear,kl,cost,price:last.close,chg,rel,grade:g,pat,vol,ratingMarks,
+    code,name,bear,kl,displayKl,detailAvailable,scanDate,cost,price:last.close,chg,rel,grade:g,pat,vol,ratingMarks,
     low1,head,low2,neck:pat.neck,shrinkRatio:vol.shrinkRatio,
     rebDn:vol.reboundVsDown,breakVol:pat.breakVol,
     distCost:cost?last.close/cost-1:null,pos
@@ -566,13 +577,13 @@ function rowHtml(r,i){
     <td>${distTxt}</td>
     <td>${relTxt}</td>
     <td><span>${fmt(r.pos)}</span></td>
-    <td><span class="chart" data-code="${r.code}" title="点击查看近60个交易日K线及每天评级">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
+    <td><span class="chart" data-code="${r.code}" title="点击查看选定日期前后各30个交易日K线及每天评级">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
   </tr>`;
 }
 function ratingColor(g){return ({S:"#d9364f",A:"#e58a24",B:"#2878c8",C:"#718096",X:"#a12626"})[g]||"#718096";}
 function ratingName(g){return ({S:"优先观察",A:"重点观察",B:"等待确认",C:"继续观察",X:"剔除"})[g]||"无评级";}
 function detailCandleSVG(r){
-  const days=r.kl.slice(-60),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  const days=r.displayKl||[],marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
   const w=960,h=360,left=62,right=18,top=24,bottom=44,plotH=h-top-bottom,plotW=w-left-right;
   const hi=Math.max(...days.map(k=>k.high)),lo=Math.min(...days.map(k=>k.low));
   const span=(hi-lo)||Math.max(1,hi*.01),y=v=>top+(hi-v)/span*plotH;
@@ -594,12 +605,16 @@ function detailCandleSVG(r){
     }
     if(i===0||i===days.length-1||i%5===0) labels+=`<text x="${x.toFixed(1)}" y="${h-15}" text-anchor="middle" font-size="10" fill="#71869d">${k.date.slice(5)}</text>`;
   });
-  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}最近60个交易日K线及逐日评级"><title>${r.name}（${r.code}）最近60个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}选定日期前后各30个交易日K线及逐日评级"><title>${r.name}（${r.code}）选定日期前后各30个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
 }
 function openStockDetail(r){
-  const days=r.kl.slice(-60),marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
-  $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜近60个交易日K线评级`;
-  $("stockModalSub").textContent=`收盘价 ${fmt(r.price)} ｜ 当前评级 ${r.grade||"—"} ｜ 每个圆圈对应当天收盘价位置`;
+  if(!r.detailAvailable){
+    alert(`选定日期 ${r.scanDate||"未知"} 之后不足30个交易日（或之前不足30个交易日），按规则不显示详情K线。`);
+    return;
+  }
+  const days=r.displayKl,marks=new Map((r.ratingMarks||[]).map(m=>[m.date,m.grade]));
+  $("stockModalTitle").textContent=`${r.name}（${r.code.replace(/^(sh|sz)/,"")}）｜选定日期前后各30个交易日K线评级`;
+  $("stockModalSub").textContent=`中心日期 ${r.scanDate} ｜ 前30个交易日 + 选定日 + 后30个交易日，共61个交易日 ｜ 圆圈对应当日收盘价位置`;
   $("stockDetailChart").innerHTML=detailCandleSVG(r);
   $("stockDailyRows").innerHTML=[...days].reverse().map((k,i)=>{
     const prev=days[days.length-1-i-1],chg=prev?k.close/prev.close-1:null,g=marks.get(k.date)||"—";
@@ -732,8 +747,15 @@ async function scan(){
   const raw=$("codeInput").value.trim();
   let pool=[];
   $("bar").style.width="0%";
-  let idxK;
-  try{ idxK=await analyzeMarket(requestedDate); }catch(e){ scanning=false; $("meta").textContent=`${requestedDate} 之前的指数历史数据加载失败：${e.message||e}`; return; }
+  let idxK,idxTimeline;
+  try{
+    idxK=await analyzeMarket(requestedDate);
+    const idxLatest=await fetchKline("sh000001",800,localDateString());
+    const idxMap=new Map();
+    idxK.forEach(k=>idxMap.set(k.date,k));
+    idxLatest.filter(k=>k.date>idxK[idxK.length-1].date).forEach(k=>idxMap.set(k.date,k));
+    idxTimeline=[...idxMap.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  }catch(e){ scanning=false; $("meta").textContent=`${requestedDate} 前后指数历史数据加载失败：${e.message||e}`; return; }
   if(myToken!==scanToken) return;   // 等待指数期间已被新一轮取代
 
   let usedFallback=false;
@@ -765,7 +787,7 @@ async function scan(){
       const my=ci; const item=pool[ci++];
       setItem(my,"run");
       try{
-        const r=await analyzeOne(item.code,idxK,opt,item.name,requestedDate);
+        const r=await analyzeOne(item.code,idxK,idxTimeline,opt,item.name,requestedDate);
         if(myToken!==scanToken) return;
         if(r.bear) bear++;
         if(r.grade&&r.grade!=="X"){ picked[r.grade].push(r); cnt[r.grade]++; setItem(my,"grade",r.grade); }
