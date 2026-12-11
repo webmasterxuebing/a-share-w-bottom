@@ -421,10 +421,10 @@ function grade(pat,vol,cost,close,relStr,opt,dd){
 }
 
 /* ---------- SVG 迷你标注图 ---------- */
-function miniSVG(kl,pat,cost,grade){
+function miniSVG(kl,pat,cost,grade,ratingMarks=[]){
   const d=kl.slice(-60);
   if(!d.length) return "";
-  const w=230,h=72,pad=4;
+  const w=260,h=78,pad=5;
   let hi=Math.max(...d.map(k=>k.high)),lo=Math.min(...d.map(k=>k.low));
   if(pat.neck){hi=Math.max(hi,pat.neck);lo=Math.min(lo,pat.neck);}
   if(cost){hi=Math.max(hi,cost);lo=Math.min(lo,cost);}
@@ -438,16 +438,19 @@ function miniSVG(kl,pat,cost,grade){
   const base=kl.length-d.length;
   pat.lows.forEach(l=>{
     const i=l.idx-base; if(i<0||i>=d.length) return;
-    dots+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(l.price).toFixed(1)}" r="2.4" fill="#ff6b6b"/>`;
+    dots+=`<circle cx="${X(i).toFixed(1)}" cy="${Y(l.price).toFixed(1)}" r="2.2" fill="#d9364f"/>`;
   });
-  const last=d[d.length-1],lastX=X(d.length-1),lastY=Y(last.close);
   const gradeColors={S:"#d9364f",A:"#e58a24",B:"#2878c8",C:"#718096"};
-  const gradeColor=gradeColors[grade]||"#718096";
-  const markerY=Math.max(9,Math.min(h-9,lastY-9));
-  dots+=`<line x1="${lastX.toFixed(1)}" y1="${lastY.toFixed(1)}" x2="${lastX.toFixed(1)}" y2="${markerY.toFixed(1)}" stroke="${gradeColor}" stroke-width="1" stroke-dasharray="2 2"/>`;
-  dots+=`<circle cx="${lastX.toFixed(1)}" cy="${markerY.toFixed(1)}" r="8" fill="${gradeColor}" stroke="#fff" stroke-width="1.5"/>`;
-  dots+=`<text x="${lastX.toFixed(1)}" y="${(markerY+3.1).toFixed(1)}" text-anchor="middle" font-size="8" font-weight="700" fill="#fff">${grade||"—"}</text>`;
-  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block;overflow:visible" role="img" aria-label="${last.date}收盘价${last.close}，评级${grade||"无"}"><title>${last.date} 收盘价：${last.close}；评级：${grade||"无"}</title><polyline points="${pts}" fill="none" stroke="#8b919d" stroke-width="1.2"/>${lines}${dots}</svg>`;
+  const marksByDate=new Map(ratingMarks.map(m=>[m.date,m]));
+  d.forEach((k,i)=>{
+    const mark=marksByDate.get(k.date);
+    if(!mark) return;
+    const x=X(i),y=Y(k.close),color=gradeColors[mark.grade]||"#718096";
+    dots+=`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${color}" stroke="#fff" stroke-width=".8"><title>${k.date} 收盘价 ${k.close}，评级 ${mark.grade}</title></circle>`;
+    dots+=`<text x="${x.toFixed(1)}" y="${(y+1.8).toFixed(1)}" text-anchor="middle" font-size="4.7" font-weight="700" fill="#fff">${mark.grade}</text>`;
+  });
+  const last=d[d.length-1];
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block;overflow:visible" role="img" aria-label="最近60个交易日逐日评级圆圈；末日 ${last.date} 收盘价 ${last.close}，评级 ${grade||"无"}"><title>逐日评级标记：红色S、橙色A、蓝色B、灰色C；圆圈位于当日收盘价位置</title><polyline points="${pts}" fill="none" stroke="#8b919d" stroke-width="1.2"/>${lines}${dots}</svg>`;
 }
 
 /* ---------- 单票分析 ---------- */
@@ -469,13 +472,34 @@ async function analyzeOne(code,idxK,opt,presetName,endDate){
   const pos=highMax>lowMin?(last.close-lowMin)/(highMax-lowMin):null;
   const r60=kl.length>60?last.close/kl[kl.length-61].close-1:null;
   const bear=(cost&&last.close<cost&&r60!=null&&r60<-0.10);
-  if(pat.type==="—") return {code,name,bear,kl,cost,price:last.close,chg,rel};
+  // 对图中最近60个交易日逐日回看：每个交易日只使用当日及之前的K线和指数数据。
+  const idxByDate=new Map(idxK.map((k,i)=>[k.date,i]));
+  const ratingMarks=[];
+  const start=Math.max(39,kl.length-60);
+  for(let i=start;i<kl.length;i++){
+    const day=kl[i],idxEnd=idxByDate.get(day.date);
+    if(idxEnd==null) continue;
+    const hist=kl.slice(0,i+1);
+    const histIdx=idxK.slice(0,idxEnd+1);
+    const histPat=detectPattern(hist,opt);
+    if(histPat.type==="—") continue;
+    const histVol=volumeAnalysis(hist);
+    const histCost=costLine(hist);
+    const histClose=day.close;
+    const histRel=strength(hist,histIdx);
+    const histWin=hist.slice(-opt.window);
+    const histHigh=Math.max(...histWin.map(k=>k.high));
+    const histDd=histHigh>0?histClose/histHigh-1:null;
+    const histGrade=grade(histPat,histVol,histCost,histClose,histRel,opt,histDd);
+    if(["S","A","B","C"].includes(histGrade)) ratingMarks.push({date:day.date,grade:histGrade});
+  }
+  if(pat.type==="—") return {code,name,bear,kl,cost,price:last.close,chg,rel,ratingMarks};
   const g=grade(pat,vol,cost,last.close,rel,opt,dd);
   const low1=pat.shoulderL?pat.shoulderL.price:(pat.lows[0]?pat.lows[0].price:null);
   const head=pat.head?pat.head.price:(pat.type==="多重底"&&pat.lows[1]?pat.lows[1].price:null);
   const low2=pat.shoulderR?pat.shoulderR.price:(pat.lows[pat.lows.length-1]?pat.lows[pat.lows.length-1].price:null);
   return {
-    code,name,bear,kl,cost,price:last.close,chg,rel,grade:g,pat,vol,
+    code,name,bear,kl,cost,price:last.close,chg,rel,grade:g,pat,vol,ratingMarks,
     low1,head,low2,neck:pat.neck,shrinkRatio:vol.shrinkRatio,
     rebDn:vol.reboundVsDown,breakVol:pat.breakVol,
     distCost:cost?last.close/cost-1:null,pos
@@ -503,7 +527,7 @@ function rowHtml(r,i){
     <td>${distTxt}</td>
     <td>${relTxt}</td>
     <td><span>${fmt(r.pos)}</span></td>
-    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost,r.grade)}</span></td>
+    <td><span class="chart">${miniSVG(r.kl,r.pat,r.cost,r.grade,r.ratingMarks)}</span></td>
   </tr>`;
 }
 const STATUS_ORDER=["放量突破","回踩确认","突破延续","初步形成","突破(量能不足)"];
