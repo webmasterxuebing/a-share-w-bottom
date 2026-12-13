@@ -309,24 +309,34 @@ async function getListPage(page){
   throw lastErr;
 }
 async function fetchStockList(limit,onPage){
-  const out=[]; let page=1;
-  const maxPage=Math.ceil(limit/100)+2;
-  while(out.length<limit && page<=maxPage){
+  const out=[],seen=new Set();
+  let page=1,warning="",exhausted=false;
+  const maxPages=120; // 最多检查120页，避免过滤停牌/ST后还未凑够数量就提前停止
+  while(out.length<limit && page<=maxPages){
     let arr;
     try{ arr=await getListPage(page); }
-    catch(e){ if(out.length===0) throw e; break; } // 一页都没拿到才抛错；否则用已有部分
-    if(!arr||!arr.length) break;
+    catch(e){
+      if(out.length===0) throw e;
+      warning=`第${page}页获取失败，已保留此前取得的${out.length}只股票；本次海选池可能不完整：${e.message||e}`;
+      break;
+    }
+    if(!Array.isArray(arr)||!arr.length){ exhausted=true; break; }
     for(const x of arr){
-      const sym=x.symbol||"";
-      if(!/^(sh|sz)/.test(sym)) continue;
-      if(!x.name||/ST|退/.test(x.name)) continue;
-      if(!x.trade||parseFloat(x.trade)<=0) continue;
+      const sym=String(x.symbol||"").toLowerCase();
+      if(!/^(sh|sz)\\d{6}$/.test(sym)||seen.has(sym)) continue;
+      if(!x.name||/(^|\\s)(st|\\*st)|退市|\\bst\\b/i.test(x.name)) continue;
+      const price=Number.parseFloat(x.trade);
+      if(!Number.isFinite(price)||price<=0) continue;
+      seen.add(sym);
       out.push({code:sym,name:x.name});
       if(out.length>=limit) break;
     }
     onPage&&onPage(page,out.length);
     page++;
   }
+  if(out.length<limit&&!warning&&!exhausted&&page>maxPages)
+    warning=`已达到分页安全上限${maxPages}页，仅取得${out.length}/${limit}只`;
+  out.meta={pages:page-1,requested:limit,warning,exhausted};
   return out;
 }
 
@@ -705,7 +715,9 @@ async function analyzeMarket(endDate){
 }
 
 let poolEls=[];
-function renderPool(pool){
+let poolRequested=0,poolFetchWarning="";
+function renderPool(pool,requested=pool.length){
+  poolRequested=requested;
   poolEls=pool.map((p,i)=>{
     const el=document.createElement("span");
     el.className="pitem"; el.id="pi-"+i;
@@ -726,7 +738,7 @@ function setItem(i,state,grade){
   else if(state==="err"){ st.className="pstate st-err"; st.textContent="失败"; }
 }
 function refreshPoolSummary(done,cnt){
-  $("poolSummary").textContent=`海选池清单（${poolEls.length} 只）｜ 已扫 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}`;
+  $("poolSummary").textContent=`目标 ${poolRequested} 只｜实际取得 ${poolEls.length} 只｜已完成 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}`;
 }
 
 function localDateString(d=new Date()){
@@ -748,7 +760,10 @@ async function scan(){
   const myToken=++scanToken;
   $("btnScan").textContent="海选进行中…";
   const opt={diff:3,volMul:1.5,window:120,gap:10};
-  const size=Math.max(50, +$("poolSize").value||2000);
+  const size=Math.min(5000,Math.max(50,Math.floor(Number($("poolSize").value)||2000)));
+  $("poolSize").value=size;
+  poolRequested=size;
+  poolFetchWarning="";
   const raw=$("codeInput").value.trim();
   let pool=[];
   $("bar").style.width="0%";
@@ -767,21 +782,24 @@ async function scan(){
   if(raw){
     const codes=[...new Set(raw.split(/[\s,，;；]+/).filter(Boolean).map(normCode))];
     pool=codes.map(c=>({code:c,name:null}));
+    poolRequested=pool.length;
     $("meta").textContent=`自选股 ${pool.length} 只，开始扫描…`;
   }else{
     try{
       $("meta").textContent=`正在拉取全市场清单（成交额前 ${size} 只）…`;
       pool=await fetchStockList(size,(page,n)=>{
-        $("meta").textContent=`拉取清单中… 第 ${page} 页，已选 ${n} 只`;
+        $("meta").textContent=`拉取清单中… 第 ${page} 页，已取得有效股票 ${n}/${size} 只`;
       });
+      poolFetchWarning=pool.meta?.warning||"";
     }catch(e){
       pool=DEFAULT_POOL.map(c=>({code:normCode(c),name:null}));
       usedFallback=true;
+      poolFetchWarning=`海选清单接口不可用，已回退内置样本池；实际扫描数量不会达到目标数量`;
       $("meta").textContent=`清单接口不可用，回退内置样本池 ${pool.length} 只`;
     }
   }
   if(myToken!==scanToken) return;   // 拉清单期间已被新一轮取代
-  renderPool(pool);
+  renderPool(pool,poolRequested);
   $("poolBox").open=true;
 
   const picked={S:[],A:[],B:[],C:[]}; const cnt={S:0,A:0,B:0,C:0,X:0,err:0};
