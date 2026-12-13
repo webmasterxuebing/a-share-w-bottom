@@ -321,42 +321,71 @@ async function getListPage(page){
   }
   throw new Error("新浪清单第"+page+"页连续5次请求失败："+(lastErr?.message||lastErr));
 }
+const STOCK_POOL_CACHE_KEY="ashare_stock_pool_cache_v2";
+const STOCK_POOL_RETRY_MS=5*60*1000;
+function readStockPoolCache(){
+  try{
+    const raw=localStorage.getItem(STOCK_POOL_CACHE_KEY);
+    if(!raw) return {items:[],nextPage:1,lastAttemptAt:0,exhausted:false,updatedAt:null};
+    const x=JSON.parse(raw);
+    const items=Array.isArray(x.items)?x.items.filter(p=>p&&/^(sh|sz)\d{6}$/.test(p.code)&&p.name):[];
+    return {items,nextPage:Math.max(1,Number(x.nextPage)||1),lastAttemptAt:Number(x.lastAttemptAt)||0,exhausted:!!x.exhausted,updatedAt:x.updatedAt||null};
+  }catch(e){ return {items:[],nextPage:1,lastAttemptAt:0,exhausted:false,updatedAt:null}; }
+}
+function writeStockPoolCache(state){
+  try{
+    localStorage.setItem(STOCK_POOL_CACHE_KEY,JSON.stringify({items:state.items.slice(0,5000),nextPage:state.nextPage,lastAttemptAt:state.lastAttemptAt,exhausted:state.exhausted,updatedAt:new Date().toISOString()}));
+    return true;
+  }catch(e){ return false; }
+}
 async function fetchStockList(limit,onPage){
-  const out=[],seen=new Set();
-  let page=1,warning="",exhausted=false,rawRows=0;
-  const maxPages=120;
-  while(out.length<limit && page<=maxPages){
-    let arr;
-    try{ arr=await getListPage(page); }
-    catch(e){
-      warning=`清单分页中断：第${page}页失败；已取得${out.length}/${limit}只（原始读取${rawRows}条）。${e.message||e}`;
-      break;
-    }
-    if(!arr.length){ exhausted=true; break; }
-    rawRows+=arr.length;
-    for(const x of arr){
-      const rawCode=String(x.symbol||"").toLowerCase();
-      const code=String(x.code||"");
-      const sym=/^(sh|sz)\\d{6}$/.test(rawCode)?rawCode:
-        (/^6\\d{5}$/.test(code)?"sh"+code:(/^[03]\\d{5}$/.test(code)?"sz"+code:""));
-      if(!sym||seen.has(sym)) continue;
-      if(!x.name||/(^|\\s)(st|\\*st)|退市|\\bst\\b/i.test(x.name)) continue;
-      const price=Number.parseFloat(x.trade);
-      if(!Number.isFinite(price)||price<=0) continue;
-      seen.add(sym);
-      out.push({code:sym,name:x.name});
-      if(out.length>=limit) break;
-    }
-    onPage&&onPage(page,out.length);
-    if(arr.length<100){ exhausted=true; break; }
-    page++;
+  const cache=readStockPoolCache();
+  const out=cache.items.slice(0,5000),seen=new Set(out.map(p=>p.code));
+  let page=cache.nextPage,warning="",exhausted=cache.exhausted,rawRows=0;
+  if(out.length>=limit){
+    const result=out.slice(0,limit);
+    result.meta={pages:0,rawRows:0,requested:limit,warning:"",exhausted,cacheCount:cache.items.length,cacheHit:true,cacheUpdatedAt:cache.updatedAt};
+    return result;
   }
-  if(out.length<limit&&!warning&&!exhausted&&page>maxPages)
-    warning=`已达到分页安全上限${maxPages}页，仅取得${out.length}/${limit}只`;
-  if(out.length<limit&&!warning&&exhausted)
-    warning=`清单已到末页，仅取得${out.length}/${limit}只；请核对数据源完整性`;
-  out.meta={pages:page-(warning&&warning.startsWith("清单分页中断")?0:1),rawRows,requested:limit,warning,exhausted};
-  return out;
+  const cooling=Date.now()-cache.lastAttemptAt<STOCK_POOL_RETRY_MS;
+  if(cooling&&!exhausted){
+    warning="缓存补充请求冷却中，稍后再次扫描将自动续拉";
+  }else if(!exhausted){
+    const maxPages=120;
+    cache.lastAttemptAt=Date.now();
+    while(out.length<limit&&page<=maxPages){
+      let arr;
+      try{ arr=await getListPage(page); }
+      catch(e){
+        warning="清单第"+page+"页失败；缓存保留"+out.length+"/"+limit+"只，稍后自动续拉。"+(e.message||e);
+        break;
+      }
+      if(!arr.length){ exhausted=true; break; }
+      rawRows+=arr.length;
+      for(const x of arr){
+        const rawCode=String(x.symbol||"").toLowerCase(),code=String(x.code||"");
+        const sym=/^(sh|sz)\d{6}$/.test(rawCode)?rawCode:(/^6\d{5}$/.test(code)?"sh"+code:(/^[03]\d{5}$/.test(code)?"sz"+code:""));
+        if(!sym||seen.has(sym)) continue;
+        if(!x.name||/(^|\s)(st|\*st)|退市|\bst\b/i.test(x.name)) continue;
+        const price=Number.parseFloat(x.trade);
+        if(!Number.isFinite(price)||price<=0) continue;
+        seen.add(sym);out.push({code:sym,name:x.name});
+        if(out.length>=limit) break;
+      }
+      page++;
+      cache.items=out.slice(0,5000);cache.nextPage=page;cache.exhausted=exhausted;cache.lastAttemptAt=Date.now();
+      if(!writeStockPoolCache(cache)) warning="浏览器缓存写入失败；本次可扫描，但下次可能需要重新拉取";
+      if(onPage) onPage(page-1,out.length);
+      if(arr.length<100){ exhausted=true;cache.exhausted=true;break; }
+    }
+    if(page>maxPages&&out.length<limit) warning="已达到分页安全上限"+maxPages+"页，缓存"+out.length+"/"+limit+"只";
+    cache.items=out.slice(0,5000);cache.nextPage=page;cache.exhausted=exhausted;cache.lastAttemptAt=Date.now();
+    if(!writeStockPoolCache(cache)&&!warning) warning="浏览器缓存不可用；本次可扫描，但无法跨次保存";
+  }
+  if(out.length<limit&&!warning&&exhausted) warning="数据源已到末页，当前缓存"+out.length+"/"+limit+"只";
+  const result=out.slice(0,limit);
+  result.meta={pages:0,rawRows,requested:limit,warning,exhausted,cacheCount:cache.items.length,cacheHit:cache.items.length>0,cacheUpdatedAt:cache.updatedAt};
+  return result;
 }
 
 /* ---------- ∞成本均线（近似）：Σ(收盘价×成交量)/Σ成交量 ----------
@@ -755,7 +784,7 @@ async function analyzeMarket(endDate){
 }
 
 let poolEls=[];
-let poolRequested=0,poolFetchWarning="";
+let poolRequested=0,poolFetchWarning="",poolCacheCount=0;
 function renderPool(pool,requested=pool.length){
   poolRequested=requested;
   poolEls=pool.map((p,i)=>{
@@ -778,7 +807,7 @@ function setItem(i,state,grade){
   else if(state==="err"){ st.className="pstate st-err"; st.textContent="失败"; }
 }
 function refreshPoolSummary(done,cnt){
-  $("poolSummary").textContent=`目标 ${poolRequested} 只｜实际取得 ${poolEls.length} 只｜已完成 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}${poolFetchWarning?"｜清单警告："+poolFetchWarning:""}`;
+  $("poolSummary").textContent=`目标 ${poolRequested} 只｜缓存池 ${poolCacheCount} 只｜本次取得 ${poolEls.length} 只｜已完成 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}${poolFetchWarning?"｜清单警告："+poolFetchWarning:""}`;
 }
 
 function localDateString(d=new Date()){
@@ -822,6 +851,7 @@ async function scan(){
   if(raw){
     const codes=[...new Set(raw.split(/[\s,，;；]+/).filter(Boolean).map(normCode))];
     pool=codes.map(c=>({code:c,name:null}));
+    poolCacheCount=0;
     poolRequested=pool.length;
     $("meta").textContent=`自选股 ${pool.length} 只，开始扫描…`;
   }else{
@@ -831,8 +861,10 @@ async function scan(){
         $("meta").textContent=`拉取清单中… 第 ${page} 页，已取得有效股票 ${n}/${size} 只`;
       });
       poolFetchWarning=pool.meta?.warning||"";
+      poolCacheCount=pool.meta?.cacheCount||0;
     }catch(e){
       pool=DEFAULT_POOL.map(c=>({code:normCode(c),name:null}));
+      poolCacheCount=0;
       usedFallback=true;
       poolFetchWarning=`海选清单接口不可用，已回退内置样本池；实际扫描数量不会达到目标数量`;
       $("meta").textContent=`清单接口不可用，回退内置样本池 ${pool.length} 只`;
