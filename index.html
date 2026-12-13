@@ -152,7 +152,7 @@ footer{color:#71869d}
     <label class="tip">扫描日期（按收盘数据） <input type="date" id="scanDate" style="background:#fff;border:1px solid #c8d9eb;color:#20344d;border-radius:7px;padding:7px 9px"></label>
     <span class="tip">默认当天；可指定历史交易日，非交易日自动取此前最近收盘日</span>
     <label class="tip">海选数量
-      <input type="number" id="poolSize" value="2000" min="50" max="5000" step="50" style="width:80px;background:#151921;border:1px solid #23272f;color:#e6e9ee;border-radius:7px;padding:7px 9px">
+      <input type="number" id="poolSize" value="5000" min="50" max="5000" step="50" style="width:80px;background:#151921;border:1px solid #23272f;color:#e6e9ee;border-radius:7px;padding:7px 9px">
     </label>
     <textarea id="codeInput" placeholder="自选代码（6位数字，逗号/空格/换行分隔；填写后仅扫自选，留空按成交额海选全市场）"></textarea>
     <span class="tip">海选池按当前沪深A股清单构建；历史行情严格截止到所选日期</span>
@@ -760,7 +760,7 @@ async function scan(){
   const myToken=++scanToken;
   $("btnScan").textContent="海选进行中…";
   const opt={diff:3,volMul:1.5,window:120,gap:10};
-  const size=Math.min(5000,Math.max(50,Math.floor(Number($("poolSize").value)||2000)));
+  const size=Math.min(5000,Math.max(50,Math.floor(Number($("poolSize").value)||5000)));
   $("poolSize").value=size;
   poolRequested=size;
   poolFetchWarning="";
