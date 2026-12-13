@@ -138,7 +138,7 @@ footer{color:#71869d}
     <div class="c"><span class="k">指数距∞成本</span><span class="v" id="stDist">—</span></div>
     <div class="c"><span class="k">市场状态</span><span class="v" id="stState" style="font-size:13px">—</span></div>
     <div class="c"><span class="k">熊股（∞下方·60日跌超10%）</span><span class="v red" id="stBear">—</span></div>
-    <div class="c"><span class="k">今日入选</span><span class="v" id="stPick">—</span></div>
+    <div class="c"><span class="k">入选数量</span><span class="v" id="stPick">—</span></div>
   </div>
 
   <div class="mkt">
@@ -323,8 +323,8 @@ async function fetchStockList(limit,onPage){
     if(!Array.isArray(arr)||!arr.length){ exhausted=true; break; }
     for(const x of arr){
       const sym=String(x.symbol||"").toLowerCase();
-      if(!/^(sh|sz)\\d{6}$/.test(sym)||seen.has(sym)) continue;
-      if(!x.name||/(^|\\s)(st|\\*st)|退市|\\bst\\b/i.test(x.name)) continue;
+      if(!/^(sh|sz)\d{6}$/.test(sym)||seen.has(sym)) continue;
+      if(!x.name||/(^|\s)(st|\*st)|退市|\bst\b/i.test(x.name)) continue;
       const price=Number.parseFloat(x.trade);
       if(!Number.isFinite(price)||price<=0) continue;
       seen.add(sym);
@@ -836,7 +836,7 @@ async function scan(){
   $("stPick").textContent=allResults.length;
   const now=new Date();
   const ts=now.toLocaleString("zh-CN",{hour12:false});
-  $("meta").textContent=`指定日期 ${requestedDate} ｜ 实际收盘日 ${idxK[idxK.length-1].date} ｜ 运行 ${ts} ｜ 腾讯前复权历史日K ｜ ${usedFallback?"内置样本池兜底":"海选"} ${pool.length} 只${errors?`，失败 ${errors}`:""}`;
+  $("meta").textContent=`指定日期 ${requestedDate} ｜ 实际收盘日 ${idxK[idxK.length-1].date} ｜ 目标 ${poolRequested} 只｜实际取得 ${pool.length} 只｜完成 ${done} 只｜入选 ${allResults.length} 只｜排除 ${cnt.X} 只｜失败 ${errors} 只 ｜ ${ts} ｜ 腾讯前复权历史日K ｜ ${usedFallback?"内置样本池兜底":"海选"}${poolFetchWarning?" ｜ 注意："+poolFetchWarning:""}`;
   $("footer").textContent=`底部形态选股雷达 V2.0 ｜ ${ts} ｜ 规则化量化粗筛，不构成投资建议`;
   $("btnScan").textContent="开始海选";
 }
