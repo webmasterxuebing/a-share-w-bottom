@@ -206,6 +206,8 @@ footer{color:#71869d}
       <div class="stock-head"><h2 id="stockModalTitle">个股K线评级</h2><button class="stock-close" id="stockModalClose">关闭 ✕</button></div>
       <div class="stock-sub" id="stockModalSub"></div>
       <div class="stock-chart-wrap" id="stockDetailChart"></div>
+      <div class="stock-sub">当日成交量（手）｜红色上涨日，绿色下跌日</div>
+      <div class="stock-chart-wrap" id="stockVolumeChart"></div>
       <div class="stock-legend">
         <span><i style="background:#d9364f"></i>S 优先观察</span>
         <span><i style="background:#e58a24"></i>A 重点观察</span>
@@ -621,6 +623,26 @@ function detailCandleSVG(r){
   });
   return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}选定日期前后各30个交易日K线及逐日评级"><title>${r.name}（${r.code}）选定日期前后各30个交易日K线及逐日评级</title>${grid}<line x1="${left}" y1="${top}" x2="${left}" y2="${h-bottom}" stroke="#b8c9dc"/><line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${candles}${labels}</svg>`;
 }
+function detailVolumeSVG(r){
+  const days=r.displayKl||[];
+  const w=960,h=190,left=62,right=18,top=16,bottom=34,plotH=h-top-bottom,plotW=w-left-right;
+  const maxVol=Math.max(1,...days.map(k=>Number(k.volume)||0));
+  const step=plotW/Math.max(1,days.length),barW=Math.max(2,Math.min(14,step*.58));
+  const y=v=>top+plotH-(v/maxVol)*plotH;
+  let grid="",bars="",labels="";
+  for(let n=0;n<=4;n++){
+    const val=maxVol*n/4,yy=y(val);
+    grid+=`<line x1="${left}" y1="${yy.toFixed(1)}" x2="${w-right}" y2="${yy.toFixed(1)}" stroke="#e5edf6" stroke-width="1"/><text x="${left-8}" y="${(yy+4).toFixed(1)}" text-anchor="end" font-size="10" fill="#71869d">${(val/10000).toFixed(0)}</text>`;
+  }
+  days.forEach((k,i)=>{
+    const x=left+step*(i+.5),v=Math.max(0,Number(k.volume)||0),yy=y(v);
+    const color=k.close>=k.open?"#d9364f":"#16875a";
+    if(k.date===r.scanDate) bars+=`<rect x="${(x-step*.45).toFixed(1)}" y="${top}" width="${(step*.9).toFixed(1)}" height="${plotH}" fill="#2878c8" opacity=".07"/><line x1="${x.toFixed(1)}" y1="${top}" x2="${x.toFixed(1)}" y2="${(h-bottom).toFixed(1)}" stroke="#2878c8" stroke-dasharray="4 3" stroke-width="1.2"/>`;
+    bars+=`<rect x="${(x-barW/2).toFixed(1)}" y="${yy.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1,h-bottom-yy).toFixed(1)}" rx="1" fill="${color}"><title>${k.date} 成交量：${v.toLocaleString("zh-CN")} 手</title></rect>`;
+    if(i===0||i===days.length-1||i%5===0) labels+=`<text x="${x.toFixed(1)}" y="${h-12}" text-anchor="middle" font-size="10" fill="#71869d">${k.date.slice(5)}</text>`;
+  });
+  return `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${r.name}选定日期前后成交量柱状图，单位万手"><title>成交量柱状图，纵轴单位万手；蓝色虚线为选定日期</title>${grid}<line x1="${left}" y1="${h-bottom}" x2="${w-right}" y2="${h-bottom}" stroke="#b8c9dc"/>${bars}${labels}<text x="${w-right}" y="11" text-anchor="end" font-size="10" fill="#71869d">万手</text></svg>`;
+}
 function openStockDetail(r){
   if(!r.detailAvailable){
     alert(`选定日期 ${r.scanDate||"未知"} 之前不足30个交易日，无法显示完整的前30日K线。`);
@@ -632,6 +654,7 @@ function openStockDetail(r){
   const afterCount=days.filter(k=>k.date>r.scanDate).length;
   $("stockModalSub").textContent=`中心日期 ${r.scanDate} ｜ 前${beforeCount}个交易日 + 选定日 + 后${afterCount}个交易日，共${days.length}个交易日 ｜ 后续数据不足30日时按实际数量显示`;
   $("stockDetailChart").innerHTML=detailCandleSVG(r);
+  $("stockVolumeChart").innerHTML=detailVolumeSVG(r);
   $("stockDailyRows").innerHTML=[...days].reverse().map((k,i)=>{
     const prev=days[days.length-1-i-1],chg=prev?k.close/prev.close-1:null,g=marks.get(k.date)||"—";
     return `<tr><td>${k.date}</td><td>${fmt(k.open)}</td><td>${fmt(k.high)}</td><td>${fmt(k.low)}</td><td>${fmt(k.close)}</td><td>${chg==null?"—":pct(chg)}</td><td><span class="rating-pill rating-${g}">${g==="X"?"X（剔除）":g==="—"?"—":g}</span></td></tr>`;
