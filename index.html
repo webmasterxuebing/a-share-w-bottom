@@ -297,36 +297,50 @@ async function fetchQuoteName(code){
 /* ---------- 全市场海选清单：按成交额降序分页拉取沪深A股 ----------
  * 剔除北交所、ST/退市、停牌；清单仅作海选范围，成分股以官方指数为准 */
 async function getListPage(page){
-  const url=`https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${page}&num=100&sort=amount&asc=0&node=hs_a`;
+  const params=new URLSearchParams({
+    page:String(page),num:"100",sort:"amount",asc:"0",node:"hs_a",
+    symbol:"",_s_r_a:"page",_ts:String(Date.now())
+  });
+  const url=`https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?${params.toString()}`;
   let lastErr=null;
+  // 新浪行情中心接口按页返回；加入来源标识和随机参数，避免代理缓存把后续页误返回成第一页。
   for(let t=0;t<5;t++){
     try{
-      const r=await fetch(url);
-      if(!r.ok) throw new Error("http "+r.status);
-      const buf=await r.arrayBuffer();
-      const t2=new TextDecoder("gbk").decode(buf);
-      return JSON.parse(t2);
-    }catch(e){ lastErr=e; await new Promise(r=>setTimeout(r,800*(t+1))); }
+      const r=await fetch(url,{method:"GET",cache:"no-store",mode:"cors",
+        referrer:"https://vip.stock.finance.sina.com.cn/mkt/",referrerPolicy:"unsafe-url"});
+      if(!r.ok) throw new Error("HTTP "+r.status);
+      const body=(await r.text()).replace(/^\\uFEFF/,"").trim();
+      if(!body||body==="null"||body==="undefined") throw new Error("返回空数据");
+      const arr=JSON.parse(body);
+      if(!Array.isArray(arr)) throw new Error("返回格式不是数组");
+      return arr;
+    }catch(e){
+      lastErr=e;
+      if(t<4) await new Promise(r=>setTimeout(r,1200*Math.pow(2,t)));
+    }
   }
-  throw lastErr;
+  throw new Error("新浪清单第"+page+"页连续5次请求失败："+(lastErr?.message||lastErr));
 }
 async function fetchStockList(limit,onPage){
   const out=[],seen=new Set();
-  let page=1,warning="",exhausted=false;
-  const maxPages=120; // 最多检查120页，避免过滤停牌/ST后还未凑够数量就提前停止
+  let page=1,warning="",exhausted=false,rawRows=0;
+  const maxPages=120;
   while(out.length<limit && page<=maxPages){
     let arr;
     try{ arr=await getListPage(page); }
     catch(e){
-      if(out.length===0) throw e;
-      warning=`第${page}页获取失败，已保留此前取得的${out.length}只股票；本次海选池可能不完整：${e.message||e}`;
+      warning=`清单分页中断：第${page}页失败；已取得${out.length}/${limit}只（原始读取${rawRows}条）。${e.message||e}`;
       break;
     }
-    if(!Array.isArray(arr)||!arr.length){ exhausted=true; break; }
+    if(!arr.length){ exhausted=true; break; }
+    rawRows+=arr.length;
     for(const x of arr){
-      const sym=String(x.symbol||"").toLowerCase();
-      if(!/^(sh|sz)\d{6}$/.test(sym)||seen.has(sym)) continue;
-      if(!x.name||/(^|\s)(st|\*st)|退市|\bst\b/i.test(x.name)) continue;
+      const rawCode=String(x.symbol||"").toLowerCase();
+      const code=String(x.code||"");
+      const sym=/^(sh|sz)\\d{6}$/.test(rawCode)?rawCode:
+        (/^6\\d{5}$/.test(code)?"sh"+code:(/^[03]\\d{5}$/.test(code)?"sz"+code:""));
+      if(!sym||seen.has(sym)) continue;
+      if(!x.name||/(^|\\s)(st|\\*st)|退市|\\bst\\b/i.test(x.name)) continue;
       const price=Number.parseFloat(x.trade);
       if(!Number.isFinite(price)||price<=0) continue;
       seen.add(sym);
@@ -334,11 +348,14 @@ async function fetchStockList(limit,onPage){
       if(out.length>=limit) break;
     }
     onPage&&onPage(page,out.length);
+    if(arr.length<100){ exhausted=true; break; }
     page++;
   }
   if(out.length<limit&&!warning&&!exhausted&&page>maxPages)
     warning=`已达到分页安全上限${maxPages}页，仅取得${out.length}/${limit}只`;
-  out.meta={pages:page-1,requested:limit,warning,exhausted};
+  if(out.length<limit&&!warning&&exhausted)
+    warning=`清单已到末页，仅取得${out.length}/${limit}只；请核对数据源完整性`;
+  out.meta={pages:page-(warning&&warning.startsWith("清单分页中断")?0:1),rawRows,requested:limit,warning,exhausted};
   return out;
 }
 
@@ -761,7 +778,7 @@ function setItem(i,state,grade){
   else if(state==="err"){ st.className="pstate st-err"; st.textContent="失败"; }
 }
 function refreshPoolSummary(done,cnt){
-  $("poolSummary").textContent=`目标 ${poolRequested} 只｜实际取得 ${poolEls.length} 只｜已完成 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}`;
+  $("poolSummary").textContent=`目标 ${poolRequested} 只｜实际取得 ${poolEls.length} 只｜已完成 ${done}/${poolEls.length} ｜ S ${cnt.S} · A ${cnt.A} · B ${cnt.B} · C ${cnt.C} · 排除 ${cnt.X} · 失败 ${cnt.err}${poolFetchWarning?"｜清单警告："+poolFetchWarning:""}`;
 }
 
 function localDateString(d=new Date()){
